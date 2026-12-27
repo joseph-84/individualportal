@@ -10,6 +10,7 @@ export type PageKey =
   | "editor"
   | "auditlog"
   | "settings"
+  | "users"
   | "textdiff";
 
 export interface PageDef {

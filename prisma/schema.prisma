@@ -7,11 +7,14 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// Single-user portal: no roles/permissions. Being logged in grants full access.
+// role "admin" = 비밀번호로 로그인하는 계정, 모든 페이지에 전체 권한. role "member" = admin이
+// 이메일을 미리 등록해 둔 Google 로그인 계정(passwordHash 없음), PagePermission에 있는 페이지만 접근.
 model User {
   id                 String                   @id @default(cuid())
   email              String                   @unique
-  passwordHash       String
+  passwordHash       String? // null = Google 로그인 전용
+  googleSub          String?                  @unique // 첫 Google 로그인 때 고정되는 계정 고유 ID
+  role               String                   @default("member") // "admin" | "member"
   name               String
   active             Boolean                  @default(true)
   lastLoginAt        DateTime?
@@ -27,7 +30,18 @@ model User {
   stickyNotes        StickyNote[]
   oauthCodes         OAuthAuthorizationCode[]
   oauthRefreshTokens OAuthRefreshToken[]
+  pagePermissions    PagePermission[]
   createdAt          DateTime                 @default(now())
+}
+
+// member 전용. 행이 없으면 접근 불가(기본 거부) -- 판정은 lib/permissions.ts.
+model PagePermission {
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  page   String // PageKey
+  level  Int // 1 = 읽기, 2 = 읽기/쓰기
+
+  @@id([userId, page])
 }
 
 model Favorite {

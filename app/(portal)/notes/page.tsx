@@ -3,9 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { StickyNoteBoard } from "@/components/StickyNoteBoard";
 
 export default async function NotesPage() {
-  const { level } = await pageAccess("notes");
+  const { user, level } = await pageAccess("notes");
 
-  const notes = await prisma.stickyNote.findMany({ orderBy: { z: "asc" } });
+  const notes = await prisma.stickyNote.findMany({ where: { ownerId: user.id }, orderBy: { z: "asc" } });
 
   return (
     <StickyNoteBoard

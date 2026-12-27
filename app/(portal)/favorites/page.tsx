@@ -3,9 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { FavoritesClient } from "@/components/FavoritesClient";
 
 export default async function FavoritesPage() {
-  const { level } = await pageAccess("favorites");
+  const { user, level } = await pageAccess("favorites");
 
-  const favorites = await prisma.favorite.findMany({ orderBy: [{ folder: "asc" }, { order: "asc" }, { createdAt: "asc" }] });
+  const favorites = await prisma.favorite.findMany({ where: { ownerId: user.id }, orderBy: [{ folder: "asc" }, { order: "asc" }, { createdAt: "asc" }] });
 
   return (
     <FavoritesClient

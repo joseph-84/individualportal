@@ -12,8 +12,9 @@ export default async function TodosPage() {
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
   const [todos, googleEvents] = await Promise.all([
-    prisma.todo.findMany({ orderBy: { order: "asc" } }),
-    listGoogleEvents(monthStart.toISOString(), monthEnd.toISOString()),
+    prisma.todo.findMany({ where: { ownerId: user.id }, orderBy: { order: "asc" } }),
+    // The connected calendar is the admin's own.
+    user.role === "admin" ? listGoogleEvents(monthStart.toISOString(), monthEnd.toISOString()) : [],
   ]);
 
   return (

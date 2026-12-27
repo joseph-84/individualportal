@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/guard";
+import { accessLevel } from "@/lib/permissions";
 import { listDir } from "@/lib/files";
 
 export interface SearchResult {
@@ -13,18 +14,21 @@ export interface SearchResult {
 }
 
 export async function searchAction(query: string): Promise<SearchResult[]> {
-  await requireUser();
+  const user = await requireUser();
   const q = query.trim();
   if (q.length < 2) return [];
 
   const results: SearchResult[] = [];
 
-  const todos = await prisma.todo.findMany({
-    where: { title: { contains: q, mode: "insensitive" } },
-    take: 5,
-  });
-  for (const t of todos) results.push({ kind: "todo", id: t.id, title: t.title, subtitle: t.project || "할일", href: "/todos" });
+  if (accessLevel(user, "todos")) {
+    const todos = await prisma.todo.findMany({
+      where: { ownerId: user.id, title: { contains: q, mode: "insensitive" } },
+      take: 5,
+    });
+    for (const t of todos) results.push({ kind: "todo", id: t.id, title: t.title, subtitle: t.project || "할일", href: "/todos" });
+  }
 
+  if (!accessLevel(user, "files")) return results;
   try {
     const walk = async (dir: string, depth: number): Promise<void> => {
       if (depth > 3 || results.filter((r) => r.kind === "file").length >= 5) return;

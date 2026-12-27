@@ -1,13 +1,13 @@
 import path from "node:path";
 import { notFound } from "next/navigation";
-import { requireUser } from "@/lib/guard";
+import { pageAccess } from "@/lib/guard";
 import { readFileBuffer, UnsafePathError } from "@/lib/files";
 import { renderNote } from "@/lib/markdown";
 
 /** Read-only rendered viewer for a .md/.html file from the file browser — used by
  * "새 창에서 보기" so the file opens as a formatted document instead of raw source. */
 export default async function FileViewPage({ searchParams }: { searchParams: Promise<{ path?: string }> }) {
-  await requireUser();
+  await pageAccess("files");
   const { path: relPath } = await searchParams;
   if (!relPath) notFound();
 

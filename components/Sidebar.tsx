@@ -2,7 +2,7 @@
 
 import { useRouter, usePathname } from "next/navigation";
 import { PAGES, UTILITY_PAGES } from "@/lib/constants";
-import type { PageDef } from "@/lib/types";
+import type { PageDef, PageKey } from "@/lib/types";
 import { pageKeyToPath, pathToPageKey } from "@/lib/routing";
 import { logoutAction } from "@/app/actions/auth";
 import { useMobileNav } from "@/lib/mobile-nav-context";
@@ -54,11 +54,13 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function Sidebar({ userName }: { userName: string }) {
+export function Sidebar({ userName, allowedPages }: { userName: string; allowedPages: PageKey[] }) {
   const router = useRouter();
   const pathname = usePathname();
   const current = pathToPageKey(pathname);
   const { open, close } = useMobileNav();
+  const pages = PAGES.filter((p) => allowedPages.includes(p.key));
+  const utilityPages = UTILITY_PAGES.filter((p) => allowedPages.includes(p.key));
 
   return (
     <>
@@ -105,11 +107,11 @@ export function Sidebar({ userName }: { userName: string }) {
         </button>
       </div>
       <SectionLabel>WORKSPACE</SectionLabel>
-      {PAGES.map((p) => (
+      {pages.map((p) => (
         <NavButton key={p.key} page={p} current={current} onClick={() => router.push(pageKeyToPath(p.key))} />
       ))}
-      <SectionLabel>UTILITY</SectionLabel>
-      {UTILITY_PAGES.map((p) => (
+      {utilityPages.length > 0 && <SectionLabel>UTILITY</SectionLabel>}
+      {utilityPages.map((p) => (
         <NavButton key={p.key} page={p} current={current} onClick={() => router.push(pageKeyToPath(p.key))} />
       ))}
       <div
@@ -147,25 +149,27 @@ export function Sidebar({ userName }: { userName: string }) {
             <div style={{ fontSize: 12.5, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{userName}</div>
           </div>
         </button>
-        <button
-          onClick={() => router.push("/settings")}
-          title="설정"
-          style={{
-            border: "1px solid var(--line)",
-            background: current === "settings" ? "var(--accent-soft)" : "var(--panel2)",
-            color: current === "settings" ? "var(--accent)" : "var(--ink3)",
-            borderRadius: 6,
-            width: 24,
-            height: 24,
-            cursor: "pointer",
-            fontSize: 12,
-            display: "grid",
-            placeItems: "center",
-            flex: "none",
-          }}
-        >
-          ⚙
-        </button>
+        {allowedPages.includes("settings") && (
+          <button
+            onClick={() => router.push("/settings")}
+            title="설정"
+            style={{
+              border: "1px solid var(--line)",
+              background: current === "settings" ? "var(--accent-soft)" : "var(--panel2)",
+              color: current === "settings" ? "var(--accent)" : "var(--ink3)",
+              borderRadius: 6,
+              width: 24,
+              height: 24,
+              cursor: "pointer",
+              fontSize: 12,
+              display: "grid",
+              placeItems: "center",
+              flex: "none",
+            }}
+          >
+            ⚙
+          </button>
+        )}
         <form action={logoutAction}>
           <button
             type="submit"

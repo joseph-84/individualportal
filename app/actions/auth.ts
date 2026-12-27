@@ -3,7 +3,8 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { createSessionToken, verifyPassword, hashPassword, SESSION_COOKIE, SESSION_MAX_AGE } from "@/lib/auth";
+import { verifyPassword, hashPassword, SESSION_COOKIE } from "@/lib/auth";
+import { postLoginPath, startSession } from "@/lib/session";
 import { requireUser } from "@/lib/guard";
 
 export interface LoginState {
@@ -22,7 +23,8 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
   }
 
   const user = await prisma.user.findUnique({ where: { email } });
-  if (!user || !user.active) {
+  // Google-only accounts have no password hash and can never log in here.
+  if (!user || !user.active || !user.passwordHash) {
     return { error: "이메일 또는 비밀번호가 올바르지 않습니다." };
   }
 
@@ -45,26 +47,14 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
     return { error: "이메일 또는 비밀번호가 올바르지 않습니다." };
   }
 
-  const token = await createSessionToken({ sub: user.id, tv: user.tokenVersion });
-  const jar = await cookies();
-  jar.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_MAX_AGE,
-  });
+  await startSession(user);
 
   await prisma.user.update({
     where: { id: user.id },
     data: { lastLoginAt: new Date(), failedLoginCount: 0, lockedUntil: null },
   });
 
-  // Only honor `next` when it's the MCP OAuth consent page redirecting here to get a login
-  // first (see app/oauth/authorize/page.tsx) -- restricting to this one prefix (rather than
-  // trusting any relative path) keeps this from being usable as an open redirect.
-  const next = String(formData.get("next") || "");
-  redirect(next.startsWith("/oauth/authorize?") ? next : "/dashboard");
+  redirect(postLoginPath(String(formData.get("next") || "")));
 }
 
 export async function logoutAction() {
@@ -88,6 +78,7 @@ export async function changeOwnPasswordAction(_prev: ChangePasswordState, formDa
   if (next !== confirm) return { error: "새 비밀번호 확인이 일치하지 않습니다." };
 
   const dbUser = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+  if (!dbUser.passwordHash) return { error: "Google 로그인 계정은 비밀번호가 없습니다." };
   const valid = await verifyPassword(current, dbUser.passwordHash);
   if (!valid) return { error: "현재 비밀번호가 올바르지 않습니다." };
 
@@ -99,15 +90,7 @@ export async function changeOwnPasswordAction(_prev: ChangePasswordState, formDa
   // tokenVersion bump invalidates the cookie we're currently using — issue a fresh one
   // so the user isn't immediately logged out by their own password change.
   const fresh = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-  const token = await createSessionToken({ sub: fresh.id, tv: fresh.tokenVersion });
-  const jar = await cookies();
-  jar.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_MAX_AGE,
-  });
+  await startSession(fresh);
 
   return { success: true };
 }

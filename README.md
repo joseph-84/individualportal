@@ -1,12 +1,12 @@
 # Individual Portal
 
-개인 업무·반복 작업을 한 곳에서 관리하는 **단일 사용자용** 내부 포털입니다. 할일/캘린더, 서버 폴더 파일 브라우저(마크다운/HTML 리치 텍스트 편집 포함), 메모, 화이트리스트 기반 자동화 스크립트(cron 스케줄 포함) 실행, 이메일 OTP 기반 파일 공유, 감사 로그, Google Calendar 등 외부 서비스 연동, MCP 연동을 제공합니다.
+개인 업무·반복 작업을 한 곳에서 관리하는 개인용 내부 포털입니다. 관리자 1명이 전체를 쓰고, 필요하면 Google 계정 사용자를 등록해 페이지별로 권한을 줄 수 있습니다. 할일/캘린더, 서버 폴더 파일 브라우저(마크다운/HTML 리치 텍스트 편집 포함), 메모, 화이트리스트 기반 자동화 스크립트(cron 스케줄 포함) 실행, 이메일 OTP 기반 파일 공유, 감사 로그, Google Calendar 등 외부 서비스 연동, MCP 연동을 제공합니다.
 
 ## 기술 스택
 
 - **Next.js 16** (App Router, React 19, TypeScript)
 - **PostgreSQL + Prisma 6** (ORM)
-- 자체 인증: JWT 세션 쿠키(`jose`) + `bcryptjs` 비밀번호 해시 (NextAuth 등 외부 인증 라이브러리 미사용)
+- 자체 인증: JWT 세션 쿠키(`jose`) + `bcryptjs` 비밀번호 해시 + Google 로그인(OpenID Connect) (NextAuth 등 외부 인증 라이브러리 미사용)
 - `instrumentation.ts`의 in-process cron 스케줄러 — 별도 워커/큐 없이 앱 프로세스 안에서 30초마다 등록된 스크립트의 cron을 확인해 실행
 - `nodemailer` (Gmail SMTP) — 파일 공유 OTP 이메일 발송
 - `@modelcontextprotocol/sdk` — MCP 서버 (Streamable HTTP)
@@ -16,7 +16,23 @@
 
 ## 계정 모델
 
-**단일 사용자 구조입니다.** 역할(role)·페이지별 권한·다중 계정 관리 개념이 없습니다 — 로그인에 성공하면 모든 기능에 전체 접근 권한을 갖습니다. 새 계정을 추가하는 UI도 없습니다(필요하면 `prisma/seed.ts` 또는 DB에서 직접 추가).
+| | 관리자(admin) | 일반 사용자(member) |
+|---|---|---|
+| 로그인 | 이메일 + 비밀번호 | Google 로그인 |
+| 권한 | 모든 페이지 | 관리자가 페이지마다 정한 권한(없음/읽기/읽기·쓰기, 기본값 없음) |
+| 추가 방법 | `prisma/seed.ts` | `/admin/users`에서 이메일 등록 |
+
+- 등록하지 않은 Google 계정은 로그인할 수 없습니다(자동 가입 없음). 첫 로그인 때 Google 고유 ID를 계정에 고정하고, 이후에는 이메일이 아니라 그 ID로 확인합니다.
+- **할일·메모·즐겨찾기는 사용자별로 분리**되어 관리자 화면에도 다른 사용자의 데이터가 나오지 않습니다. 파일과 감사 로그는 권한이 있는 모든 사용자가 같은 내용을 봅니다.
+- 자동화·코드 에디터·설정·사용자 관리·MCP는 **관리자 전용**입니다(자동화와 에디터는 서버에서 코드를 실행할 수 있어 관리자 권한과 같습니다).
+- 권한 변경과 비활성화는 다음 요청부터 바로 적용됩니다. 새 페이지는 `lib/permissions.ts`의 `GRANTABLE_PAGES`에 넣기 전까지 관리자 전용입니다.
+
+### Google 로그인 설정
+
+1. [Google Calendar 연동](#google-calendar-연동-읽기-전용)과 같은 OAuth 클라이언트를 씁니다. 없으면 그 절차대로 만듭니다(로그인만 쓸 때는 Calendar API 사용 설정이 필요 없습니다).
+2. 클라이언트의 **Authorized redirect URIs**에 `https://<도메인>/api/auth/google/callback`을 추가합니다.
+3. `.env`에 `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`을 설정합니다.
+4. 동의 화면이 테스트 모드라면 로그인할 사용자를 Google Cloud의 Test users에도 추가합니다.
 
 ## 핵심 기능
 
@@ -29,7 +45,8 @@
 | 메모 | 폴더 없는 자유 배치 메모판. 색깔별 메모 카드를 보드 위에 **드래그로 자유 배치**, 클릭하면 바로 Tiptap 리치 에디터로 편집(`/` 슬래시 메뉴로 목록/체크박스/인용 등 삽입), 색상은 5가지 중 선택, 제목 입력, **크기 조절**(우하단 손잡이 드래그), **접기/펼치기**(제목 줄만 남기기) |
 | 자동화 스크립트 | 화이트리스트 등록·수정·삭제 UI, cron 스케줄 자동 실행, 활성/비활성 토글, 실행 로그 |
 | 코드 에디터 | 스크립트 파일 직접 편집/저장 |
-| 감사 로그 | 계정·스크립트·파일·공유·연동·즐겨찾기·메모 변경 이력 |
+| 감사 로그 | 계정·권한·스크립트·파일·공유·연동·즐겨찾기·메모 변경 이력 (즐겨찾기·메모는 내용 없이 ID만 기록) |
+| 사용자 관리 | Google 로그인 사용자 등록/비활성화, 페이지별 권한 설정 (관리자 전용) |
 | 설정 | 외부 서비스 연동 관리 (Google Calendar 연결/해제, 향후 다른 플랫폼 추가 예정) |
 | 내 계정 | 비밀번호 변경, 다른 기기 전체 로그아웃, MCP 연동용 API 토큰 발급/취소 |
 
@@ -102,7 +119,7 @@
 2. MCP 클라이언트에 다음을 설정합니다:
    - **엔드포인트**: `https://<도메인>/mcp` (Streamable HTTP 전송)
    - **헤더**: `Authorization: Bearer <발급받은 토큰>`
-3. 세션을 유지하지 않는 stateless 방식이라, 요청마다 토큰을 새로 검증합니다 — 별도 로그인 절차 없이 토큰만 유효하면 바로 호출됩니다. 단일 사용자 구조이므로 토큰이 유효하면 아래 도구 전부에 접근할 수 있습니다.
+3. 세션을 유지하지 않는 stateless 방식이라, 요청마다 토큰을 새로 검증합니다 — 별도 로그인 절차 없이 토큰만 유효하면 바로 호출됩니다. 토큰은 관리자만 발급할 수 있고, 토큰이 유효하면 아래 도구 전부에 접근할 수 있습니다.
 4. 토큰을 더 이상 쓰지 않으면 `/account`에서 **취소**하세요 (사용 이력은 감사 로그에 `via: "mcp"`로 남는 액션들로 확인 가능).
 
 ### 연결 방법 2 — claude.ai 커넥터 (웹 · 모바일 앱)
@@ -116,7 +133,7 @@ claude.ai 웹/모바일 앱은 클라이언트에 직접 헤더를 넣는 방식
 1. claude.ai 웹 → **설정 → 커넥터 → 커넥터 추가**에서 `https://<도메인>/mcp`를 등록합니다.
    claude.ai가 자동으로 클라이언트를 등록(Dynamic Client Registration)하고 로그인 화면으로
    이동시킵니다.
-2. 포털 계정으로 로그인 후 "허용"을 누르면 연결이 완료됩니다 — 이 계정이 곧 전체 접근 권한이므로
+2. 포털 **관리자** 계정으로 로그인 후 "허용"을 누르면 연결이 완료됩니다 — 이 계정이 곧 전체 접근 권한이므로
    별도 권한 범위 선택은 없습니다.
 3. 이후 모바일 Claude 앱에서도 같은 커넥터가 자동으로 나타나 도구를 호출할 수 있습니다(모바일
    앱에서 새 커넥터를 직접 추가할 수는 없고, 웹에서 먼저 연결해야 합니다).
@@ -177,7 +194,7 @@ MCP 클라이언트(모델)가 이 2단계를 실제로 따르는지는 도구 �
 | | `delete_note` | 메모 삭제 |
 | 감사 로그 | `list_audit_log` | 계정·스크립트·파일·공유 변경 이력 조회 |
 
-각 도구는 웹 UI가 호출하는 것과 동일한 `lib/` 함수(파일 경로 안전 검사, 화이트리스트 스크립트 검증, 감사 로그 기록 등)를 그대로 거치므로 동작·안전장치가 웹과 동일합니다. 계정 추가나 접근 권한을 다루는 도구는 없습니다 — 단일 사용자 구조라 그런 개념 자체가 없습니다.
+각 도구는 웹 UI가 호출하는 것과 동일한 `lib/` 함수(파일 경로 안전 검사, 화이트리스트 스크립트 검증, 감사 로그 기록 등)를 그대로 거치므로 동작·안전장치가 웹과 동일합니다. 계정 추가나 접근 권한을 다루는 도구는 없습니다. 외부 AI가 권한을 바꿀 수 없도록 의도적으로 뺐습니다.
 
 ## 로컬 개발 환경 실행
 
@@ -213,7 +230,7 @@ npm run dev
 | `SYNC_FOLDER_PATH` | 파일 브라우저가 노출할 실제 폴더 경로 |
 | `SCRIPTS_PATH` | 화이트리스트 자동화 스크립트가 위치한 폴더 경로 |
 | `GMAIL_USER` / `GMAIL_APP_PASSWORD` | 파일 공유 OTP 이메일 발송용 Gmail SMTP 계정 |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google Calendar 읽기 전용 연동용 OAuth 2.0 클라이언트 (설정 방법은 [설정 / 외부 연동](#설정--외부-연동) 참고) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google 로그인과 Google Calendar 읽기 전용 연동용 OAuth 2.0 클라이언트 (설정 방법은 [Google 로그인 설정](#google-로그인-설정), [설정 / 외부 연동](#설정--외부-연동) 참고) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `docker-compose.yml`의 db 서비스 계정 (docker 배포 시에만 사용) |
 
 ## Docker로 배포하기
@@ -237,8 +254,9 @@ docker compose up -d
 
 ```
 app/
-  actions/         서버 액션 (로그인, 계정, 할일, 스크립트, 검색, 알림, 공유, 토큰)
+  actions/         서버 액션 (로그인, 계정, 사용자/권한, 할일, 스크립트, 검색, 알림, 공유, 토큰)
   api/files/       파일 브라우저용 REST 라우트 (list/read/write/delete/rename/upload, 미리보기는 항상 원본 바이트로 응답)
+  api/auth/        Google 로그인 시작/콜백, 만료 세션 정리
   api/integrations/google/  Google Calendar OAuth 시작/콜백/연동 해제 라우트
   mcp/route.ts     MCP 서버 엔드포인트 (Streamable HTTP, API 토큰 인증)
   share/[token]/   공개/OTP 파일 공유 페이지 + raw 서빙 라우트
@@ -248,7 +266,9 @@ lib/
   auth.ts          JWT 세션 발급/검증, 비밀번호 해시
   api-auth.ts      MCP용 API 토큰 발급/검증
   session.ts       현재 로그인 사용자 조회 (tokenVersion 검증 포함)
-  guard.ts         로그인 여부 확인 헬퍼 (단일 사용자라 페이지별 권한 체크는 없음)
+  guard.ts         로그인/페이지 권한 확인 헬퍼
+  permissions.ts   페이지별 권한 판정, 일반 사용자에게 줄 수 있는 페이지 목록
+  google-login.ts  Google 로그인(OIDC) 코드 교환, ID 토큰 검증
   files.ts         SYNC_FOLDER_PATH 안전 경로 처리, 경로 탈출 방지
   share.ts / share-otp-auth.ts / mailer.ts   공유 링크 토큰, OTP 인증 쿠키, Gmail 발송
   google-calendar.ts  Google OAuth 토큰 교환/갱신, 캘린더 이벤트 조회 (읽기 전용)

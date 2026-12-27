@@ -8,6 +8,8 @@ const ACTION_LABEL: Record<string, string> = {
   "user.toggle": "사용자 활성/비활성",
   "user.update": "사용자 정보 수정",
   "user.reset_password": "비밀번호 초기화",
+  "user.delete": "사용자 등록 삭제",
+  "user.google_link": "Google 계정 첫 로그인",
   "script.register": "스크립트 등록",
   "script.update": "스크립트 일정 변경",
   "script.enable": "스크립트 활성화",

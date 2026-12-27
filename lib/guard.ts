@@ -2,32 +2,48 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import { getCurrentUser, type CurrentUser } from "./session";
+import { accessLevel, landingPath } from "./permissions";
 import type { PageKey } from "./types";
 
+/** Login check only. Anything that belongs to a page must use one of the page-aware guards. */
 export async function requireUser(): Promise<CurrentUser> {
   const user = await getCurrentUser();
-  if (!user) redirect("/");
+  // Not "/" directly: proxy.ts only checks the JWT signature, so a signed-but-invalidated cookie
+  // (deactivated user, bumped tokenVersion) would be bounced / -> /dashboard -> / forever. This
+  // route drops the dead cookie first.
+  if (!user) redirect("/api/auth/expired");
   return user;
 }
 
-// Single-user portal: no per-page permission levels. Any logged-in user has full
-// (read/write) access everywhere. `page`/`minLevel` are kept as parameters so call
-// sites don't need to change; they're unused now.
-export async function requirePerm(_page: PageKey, _minLevel: 1 | 2): Promise<CurrentUser> {
-  return requireUser();
-}
-
-export async function pageAccess(_page: PageKey): Promise<{ user: CurrentUser; level: 0 | 1 | 2 }> {
+/** For server actions: throws when the user lacks `minLevel` on `page`. */
+export async function requirePerm(page: PageKey, minLevel: 1 | 2): Promise<CurrentUser> {
   const user = await requireUser();
-  return { user, level: 2 };
+  if (accessLevel(user, page) < minLevel) throw new Error("권한이 없습니다.");
+  return user;
 }
 
-/** For API route handlers: never redirects, returns a 401 response instead. */
+/** For server actions reserved for the admin account. */
+export async function requireAdmin(): Promise<CurrentUser> {
+  const user = await requireUser();
+  if (user.role !== "admin") throw new Error("관리자만 사용할 수 있습니다.");
+  return user;
+}
+
+/** For pages: sends users without read access to a page they can open. */
+export async function pageAccess(page: PageKey): Promise<{ user: CurrentUser; level: 1 | 2 }> {
+  const user = await requireUser();
+  const level = accessLevel(user, page);
+  if (level === 0) redirect(landingPath(user));
+  return { user, level };
+}
+
+/** For API route handlers: never redirects, returns a 401/403 response instead. */
 export async function apiRequirePerm(
-  _page: PageKey,
-  _minLevel: 1 | 2
+  page: PageKey,
+  minLevel: 1 | 2
 ): Promise<{ user: CurrentUser } | { error: NextResponse }> {
   const user = await getCurrentUser();
   if (!user) return { error: NextResponse.json({ error: "로그인이 필요합니다." }, { status: 401 }) };
+  if (accessLevel(user, page) < minLevel) return { error: NextResponse.json({ error: "권한이 없습니다." }, { status: 403 }) };
   return { user };
 }

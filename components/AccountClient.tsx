@@ -197,19 +197,22 @@ function ExtensionDownloadSection() {
   );
 }
 
-export function AccountClient({ name, email, mcpUrl }: { name: string; email: string; mcpUrl: string }) {
+export function AccountClient({ name, email, isAdmin, mcpUrl }: { name: string; email: string; isAdmin: boolean; mcpUrl: string }) {
   return (
     <div style={{ display: "grid", gap: 12, maxWidth: 560 }}>
       <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 18px" }}>
         <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>내 계정</div>
         <div style={{ fontSize: 12.5, color: "var(--ink2)", marginBottom: 4 }}>{name}</div>
-        <div style={{ fontSize: 12, color: "var(--ink3)" }}>{email}</div>
+        <div style={{ fontSize: 12, color: "var(--ink3)" }}>
+          {email}
+          {!isAdmin && " · Google 로그인"}
+        </div>
       </section>
 
-      <PasswordSection />
+      {isAdmin && <PasswordSection />}
       <SessionSection />
-      <ApiTokenSection mcpUrl={mcpUrl} />
-      <ExtensionDownloadSection />
+      {isAdmin && <ApiTokenSection mcpUrl={mcpUrl} />}
+      {isAdmin && <ExtensionDownloadSection />}
     </div>
   );
 }

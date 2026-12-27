@@ -12,7 +12,7 @@ export function normalizeUrl(raw: string): string {
   return `https://${url}`;
 }
 
-export async function nextFavoriteOrder(folder: string): Promise<number> {
-  const last = await prisma.favorite.findFirst({ where: { folder }, orderBy: { order: "desc" } });
+export async function nextFavoriteOrder(ownerId: string, folder: string): Promise<number> {
+  const last = await prisma.favorite.findFirst({ where: { ownerId, folder }, orderBy: { order: "desc" } });
   return (last?.order ?? 0) + 1000;
 }

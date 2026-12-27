@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { hashApiToken } from "./api-auth";
 import { prisma } from "./prisma";
-import type { CurrentUser } from "./session";
+import { toCurrentUser, type CurrentUser } from "./session";
 
 /** MCP OAuth 2.1 authorization server (claude.ai connector / mobile). Separate from the
  * existing static ApiToken bearer scheme (Claude Code/Desktop keep using that unchanged) and
@@ -69,7 +69,8 @@ export { hashApiToken as hashRefreshToken };
 
 /** /mcp's second auth path, alongside the existing static-token lib/api-auth.ts#verifyApiToken
  * -- resolves an OAuth-issued access token (Authorization: Bearer <jwt>) to the user it was
- * minted for, scoped to `resource` (rejects a token minted for some other resource). */
+ * minted for, scoped to `resource` (rejects a token minted for some other resource). Admin only,
+ * like verifyApiToken. */
 export async function verifyOAuthBearerToken(authHeader: string | null, resource: string): Promise<CurrentUser | null> {
   if (!authHeader?.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7).trim();
@@ -79,6 +80,6 @@ export async function verifyOAuthBearerToken(authHeader: string | null, resource
   if (!verified) return null;
 
   const user = await prisma.user.findUnique({ where: { id: verified.userId } });
-  if (!user || !user.active) return null;
-  return { id: user.id, email: user.email, name: user.name, active: user.active };
+  if (!user || !user.active || user.role !== "admin") return null;
+  return toCurrentUser(user);
 }

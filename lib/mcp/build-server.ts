@@ -42,8 +42,9 @@ const CONFIRM_FIELD = {
 const CONFIRM_NOTE =
   " confirm 없이(또는 false로) 먼저 호출해 계획을 확인하고, 그 내용을 사용자에게 보여준 뒤 동의를 받으면 confirm:true로 다시 호출하세요.";
 
-/** Builds a fresh McpServer bound to `user` — single-user portal, so any valid API
- * token grants full access to every tool (same as the web UI once logged in). */
+/** Builds a fresh McpServer bound to `user`. Callers only pass the admin (lib/api-auth.ts,
+ * lib/oauth.ts), who may use every tool; todos/favorites/notes are personal data, so those tools
+ * only ever touch rows owned by `user`. */
 export function buildMcpServer(user: CurrentUser): McpServer {
   const server = new McpServer({ name: "individual-portal", version: "1.0.0" });
 
@@ -56,7 +57,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       inputSchema: { status: z.enum(["todo", "in_progress", "done"]).optional(), parentId: z.string().nullable().optional() },
     },
     async ({ status, parentId }) => {
-      const where: Record<string, unknown> = {};
+      const where: Record<string, unknown> = { ownerId: user.id };
       if (status !== undefined) where.status = status;
       if (parentId !== undefined) where.parentId = parentId;
       const todos = await prisma.todo.findMany({ where, orderBy: { order: "asc" } });
@@ -91,7 +92,8 @@ export function buildMcpServer(user: CurrentUser): McpServer {
           message: `아직 생성되지 않았습니다. 다음 내용으로 ${parentId ? "하위 할일을" : "할일을"} 생성하려 합니다: "${args.title}"${args.project ? ` (프로젝트: ${args.project})` : ""}${args.tag ? ` (태그: ${args.tag})` : ""}${args.dueAt ? ` (마감일: ${args.dueAt})` : ""}. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.`,
         });
       }
-      const last = await prisma.todo.findFirst({ where: { parentId }, orderBy: { order: "desc" } });
+      if (parentId && !(await prisma.todo.findUnique({ where: { id: parentId, ownerId: user.id } }))) return err("상위 할일을 찾을 수 없습니다.");
+      const last = await prisma.todo.findFirst({ where: { ownerId: user.id, parentId }, orderBy: { order: "desc" } });
       const status = args.status || "todo";
       const todo = await prisma.todo.create({
         data: {
@@ -129,9 +131,9 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       },
     },
     async ({ id, dueAt, status, ...rest }) => {
-      const existing = await prisma.todo.findUniqueOrThrow({ where: { id } });
+      const existing = await prisma.todo.findUniqueOrThrow({ where: { id, ownerId: user.id } });
       const todo = await prisma.todo.update({
-        where: { id },
+        where: { id, ownerId: user.id },
         data: {
           ...rest,
           ...(dueAt !== undefined ? { dueAt: dueAt ? new Date(dueAt) : null } : {}),
@@ -156,8 +158,8 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     },
     async ({ id, beforeId, afterId }) => {
       const [before, after] = await Promise.all([
-        beforeId ? prisma.todo.findUnique({ where: { id: beforeId } }) : null,
-        afterId ? prisma.todo.findUnique({ where: { id: afterId } }) : null,
+        beforeId ? prisma.todo.findUnique({ where: { id: beforeId, ownerId: user.id } }) : null,
+        afterId ? prisma.todo.findUnique({ where: { id: afterId, ownerId: user.id } }) : null,
       ]);
       const beforeOrder = before?.order ?? null;
       const afterOrder = after?.order ?? null;
@@ -166,7 +168,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       else if (beforeOrder !== null) newOrder = beforeOrder + 1000;
       else if (afterOrder !== null) newOrder = afterOrder - 1000;
       else newOrder = 1000;
-      const todo = await prisma.todo.update({ where: { id }, data: { order: newOrder } });
+      const todo = await prisma.todo.update({ where: { id, ownerId: user.id }, data: { order: newOrder } });
       return ok(todo);
     }
   );
@@ -175,7 +177,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "delete_todo",
     { title: "할일 삭제", description: "할일을 삭제합니다 (하위 할일도 함께 삭제, 되돌릴 수 없음)." + CONFIRM_NOTE, inputSchema: { id: z.string(), ...CONFIRM_FIELD } },
     async ({ id, confirm }) => {
-      const todo = await prisma.todo.findUnique({ where: { id }, include: { children: true } });
+      const todo = await prisma.todo.findUnique({ where: { id, ownerId: user.id }, include: { children: true } });
       if (!todo) return err("할일을 찾을 수 없습니다.");
       if (confirm !== true) {
         return ok({
@@ -183,7 +185,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
           message: `"${todo.title}"을(를) 삭제하려 합니다.${todo.children.length ? ` 하위 할일 ${todo.children.length}개도 함께 삭제됩니다.` : ""} 되돌릴 수 없습니다. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.`,
         });
       }
-      await prisma.todo.delete({ where: { id } });
+      await prisma.todo.delete({ where: { id, ownerId: user.id } });
       return ok({ deleted: id });
     }
   );
@@ -348,7 +350,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
 
   // ---------- favorites ----------
   server.registerTool("list_favorites", { title: "즐겨찾기 목록", description: "즐겨찾기(문서·URL) 목록을 조회합니다.", inputSchema: { folder: z.string().optional() } }, async ({ folder }) => {
-    const favorites = await prisma.favorite.findMany({ where: folder !== undefined ? { folder } : undefined, orderBy: [{ folder: "asc" }, { title: "asc" }] });
+    const favorites = await prisma.favorite.findMany({ where: { ownerId: user.id, folder }, orderBy: [{ folder: "asc" }, { title: "asc" }] });
     return ok(favorites);
   });
 
@@ -357,7 +359,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     { title: "즐겨찾기 추가", description: "새 즐겨찾기를 추가합니다.", inputSchema: { title: z.string(), url: z.string(), folder: z.string().optional() } },
     async (args) => {
       const folder = args.folder || "";
-      const order = await nextFavoriteOrder(folder);
+      const order = await nextFavoriteOrder(user.id, folder);
       const favorite = await prisma.favorite.create({ data: { title: args.title, url: normalizeUrl(args.url), folder, order, ownerId: user.id } });
       return ok(favorite);
     }
@@ -367,7 +369,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "update_favorite",
     { title: "즐겨찾기 수정", description: "즐겨찾기의 제목·URL·폴더를 수정합니다.", inputSchema: { id: z.string(), title: z.string().optional(), url: z.string().optional(), folder: z.string().optional() } },
     async ({ id, ...rest }) => {
-      const favorite = await prisma.favorite.update({ where: { id }, data: rest });
+      const favorite = await prisma.favorite.update({ where: { id, ownerId: user.id }, data: rest });
       return ok(favorite);
     }
   );
@@ -376,19 +378,19 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "delete_favorite",
     { title: "즐겨찾기 삭제", description: "즐겨찾기를 삭제합니다 (되돌릴 수 없음)." + CONFIRM_NOTE, inputSchema: { id: z.string(), ...CONFIRM_FIELD } },
     async ({ id, confirm }) => {
-      const favorite = await prisma.favorite.findUnique({ where: { id } });
+      const favorite = await prisma.favorite.findUnique({ where: { id, ownerId: user.id } });
       if (!favorite) return err("즐겨찾기를 찾을 수 없습니다.");
       if (confirm !== true) {
         return ok({ preview: true, message: `즐겨찾기 "${favorite.title}"을(를) 삭제하려 합니다. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.` });
       }
-      await prisma.favorite.delete({ where: { id } });
+      await prisma.favorite.delete({ where: { id, ownerId: user.id } });
       return ok({ deleted: id });
     }
   );
 
   // ---------- sticky notes ----------
   server.registerTool("list_notes", { title: "메모 목록", description: "메모 목록을 조회합니다(쌓임 순서).", inputSchema: {} }, async () => {
-    const notes = await prisma.stickyNote.findMany({ orderBy: { z: "asc" } });
+    const notes = await prisma.stickyNote.findMany({ where: { ownerId: user.id }, orderBy: { z: "asc" } });
     return ok(notes);
   });
 
@@ -396,8 +398,8 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "create_note",
     { title: "메모 추가", description: "새 메모를 추가합니다(보드에 빈 자리를 찾아 배치).", inputSchema: { content: z.string().optional(), color: z.string().optional() } },
     async (args) => {
-      const spot = await nextStickySpot();
-      const z = await nextStickyNoteZ();
+      const spot = await nextStickySpot(user.id);
+      const z = await nextStickyNoteZ(user.id);
       const note = await prisma.stickyNote.create({
         data: { content: args.content ?? "", color: args.color ?? spot.color, x: spot.x, y: spot.y, z, ownerId: user.id },
       });
@@ -423,7 +425,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       },
     },
     async ({ id, ...rest }) => {
-      const note = await prisma.stickyNote.update({ where: { id }, data: rest });
+      const note = await prisma.stickyNote.update({ where: { id, ownerId: user.id }, data: rest });
       return ok(note);
     }
   );
@@ -432,12 +434,12 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "delete_note",
     { title: "메모 삭제", description: "메모를 삭제합니다 (되돌릴 수 없음)." + CONFIRM_NOTE, inputSchema: { id: z.string(), ...CONFIRM_FIELD } },
     async ({ id, confirm }) => {
-      const note = await prisma.stickyNote.findUnique({ where: { id } });
+      const note = await prisma.stickyNote.findUnique({ where: { id, ownerId: user.id } });
       if (!note) return err("메모를 찾을 수 없습니다.");
       if (confirm !== true) {
         return ok({ preview: true, message: `메모 "${(note.content || "(빈 메모)").slice(0, 30)}"을(를) 삭제하려 합니다. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.` });
       }
-      await prisma.stickyNote.delete({ where: { id } });
+      await prisma.stickyNote.delete({ where: { id, ownerId: user.id } });
       return ok({ deleted: id });
     }
   );
