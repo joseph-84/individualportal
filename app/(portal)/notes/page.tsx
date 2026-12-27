@@ -21,6 +21,7 @@ export default async function NotesPage() {
         width: n.width,
         height: n.height,
         collapsed: n.collapsed,
+        privateData: n.privateData,
       }))}
     />
   );

@@ -4,11 +4,29 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requirePerm } from "@/lib/guard";
 import { isTodoStatus, nextCompletedAt, cascadeParentCompletion } from "@/lib/todo-status";
+import { assertPrivateBlob, readPrivateField, PRIVATE_TITLE } from "@/lib/private-item";
 import { isEmptyRichText, toggleTaskItemChecked } from "@/lib/rich-text";
 
 function descriptionField(formData: FormData): string | null {
   const raw = String(formData.get("description") || "");
   return isEmptyRichText(raw) ? null : raw;
+}
+
+/** Text columns for a submitted form, or null when the title is missing. A Private item keeps
+ * only placeholders in the readable columns, whatever else the request contained. */
+function textFields(formData: FormData, currentlyPrivate: boolean) {
+  const privateData = readPrivateField(formData, currentlyPrivate);
+  if (privateData) return { title: PRIVATE_TITLE, description: null, project: null, tag: null, repeat: null, privateData };
+  const title = String(formData.get("title") || "").trim();
+  if (!title) return null;
+  return {
+    title,
+    description: descriptionField(formData),
+    project: String(formData.get("project") || "") || null,
+    tag: String(formData.get("tag") || "업무"),
+    repeat: String(formData.get("repeat") || "") || null,
+    privateData,
+  };
 }
 
 async function nextOrder(ownerId: string, parentId: string | null): Promise<number> {
@@ -43,10 +61,18 @@ export async function toggleDescriptionCheckboxAction(id: string, checkboxIndex:
   revalidatePath("/dashboard");
 }
 
+/** Saves an edit made inside a Private todo without opening its form (checkbox toggles). */
+export async function updateTodoPrivateDataAction(id: string, privateData: string) {
+  const user = await requirePerm("todos", 2);
+  await prisma.todo.update({ where: { id, ownerId: user.id, privateData: { not: null } }, data: { privateData: assertPrivateBlob(privateData) } });
+  revalidatePath("/todos");
+  revalidatePath("/dashboard");
+}
+
 export async function createTodoAction(formData: FormData) {
   const user = await requirePerm("todos", 2);
-  const title = String(formData.get("title") || "").trim();
-  if (!title) return;
+  const text = textFields(formData, false);
+  if (!text) return;
   const dueRaw = String(formData.get("dueAt") || "");
   const parentId = String(formData.get("parentId") || "") || null;
   const statusRaw = String(formData.get("status") || "todo");
@@ -55,11 +81,7 @@ export async function createTodoAction(formData: FormData) {
   const status = isTodoStatus(statusRaw) ? statusRaw : "todo";
   await prisma.todo.create({
     data: {
-      title,
-      description: descriptionField(formData),
-      project: String(formData.get("project") || "") || null,
-      tag: String(formData.get("tag") || "업무"),
-      repeat: String(formData.get("repeat") || "") || null,
+      ...text,
       dueAt: dueRaw ? new Date(`${dueRaw}T09:00:00`) : null,
       status,
       completedAt: status === "done" ? new Date() : null,
@@ -79,23 +101,19 @@ export interface EditTodoState {
 export async function editTodoAction(_prev: EditTodoState, formData: FormData): Promise<EditTodoState> {
   const user = await requirePerm("todos", 2);
   const id = String(formData.get("id") || "");
-  const title = String(formData.get("title") || "").trim();
-  if (!title) return { error: "제목을 입력하세요." };
+  const existing = await prisma.todo.findUniqueOrThrow({ where: { id, ownerId: user.id } });
+  const text = textFields(formData, existing.privateData !== null);
+  if (!text) return { error: "제목을 입력하세요." };
   const dueRaw = String(formData.get("dueAt") || "");
   const statusRaw = String(formData.get("status") || "todo");
   const status = isTodoStatus(statusRaw) ? statusRaw : "todo";
 
-  const existing = await prisma.todo.findUniqueOrThrow({ where: { id, ownerId: user.id } });
   const completedAt = nextCompletedAt(status, existing.status, existing.completedAt);
 
   await prisma.todo.update({
     where: { id, ownerId: user.id },
     data: {
-      title,
-      description: descriptionField(formData),
-      project: String(formData.get("project") || "") || null,
-      tag: String(formData.get("tag") || "업무"),
-      repeat: String(formData.get("repeat") || "") || null,
+      ...text,
       dueAt: dueRaw ? new Date(`${dueRaw}T09:00:00`) : null,
       status,
       completedAt,

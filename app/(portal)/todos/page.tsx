@@ -33,6 +33,7 @@ export default async function TodosPage() {
         completedAt: t.completedAt ? t.completedAt.toISOString() : null,
         order: t.order,
         parentId: t.parentId,
+        privateData: t.privateData,
         dueAt: t.dueAt ? t.dueAt.toISOString() : null,
       }))}
     />

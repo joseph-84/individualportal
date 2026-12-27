@@ -21,6 +21,8 @@ const ACTION_LABEL: Record<string, string> = {
   "file.delete": "파일 삭제",
   "file.rename": "파일 이름변경/이동",
   "file.copy": "파일 복사",
+  "vault.create": "Private 암호문구 설정",
+  "vault.change": "Private 암호문구 변경",
   "file.share_edit": "공유 링크로 외부 편집",
 };
 

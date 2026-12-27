@@ -31,6 +31,7 @@ model User {
   oauthCodes         OAuthAuthorizationCode[]
   oauthRefreshTokens OAuthRefreshToken[]
   pagePermissions    PagePermission[]
+  vault              Vault?
   createdAt          DateTime                 @default(now())
 }
 
@@ -44,6 +45,17 @@ model PagePermission {
   @@id([userId, page])
 }
 
+// Private 항목용 데이터 키를 암호문구/복구 키로 각각 잠근 것. 서버는 풀 수 없다(lib/vault-crypto.ts).
+model Vault {
+  userId            String   @id
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  salt              String
+  iterations        Int
+  passphraseWrapped String
+  recoveryWrapped   String
+  createdAt         DateTime @default(now())
+}
+
 model Favorite {
   id        String   @id @default(cuid())
   title     String
@@ -52,6 +64,7 @@ model Favorite {
   order     Float    @default(0) // manual drag-and-drop order among siblings (same folder)
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id])
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -73,6 +86,7 @@ model Todo {
   parentId    String?
   parent      Todo?     @relation("TodoChildren", fields: [parentId], references: [id], onDelete: Cascade)
   children    Todo[]    @relation("TodoChildren")
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt   DateTime  @default(now())
 }
 
@@ -91,6 +105,7 @@ model StickyNote {
   collapsed Boolean  @default(false)
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id])
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }

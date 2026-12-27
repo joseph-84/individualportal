@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { apiRequirePerm } from "@/lib/guard";
-import { listDir, ensureDir, deleteEntry, renameOrMoveEntry, copyEntry, writeFile, UnsafePathError } from "@/lib/files";
+import { listDir, ensureDir, deleteEntry, renameOrMoveEntry, copyEntry, UnsafePathError } from "@/lib/files";
+import { PrivateFileError, writeUserFile } from "@/lib/private-files";
 import { writeAudit } from "@/lib/audit";
 
 export async function GET(req: NextRequest) {
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
     if (body.action === "write" && typeof body.path === "string" && typeof body.content === "string") {
-      await writeFile(body.path, Buffer.from(body.content, "utf-8"));
+      await writeUserFile(body.path, Buffer.from(body.content, "utf-8"), { userId: auth.user.id, unprivate: body.unprivate === true });
       await writeAudit(auth.user, "file.write", body.path);
       return NextResponse.json({ ok: true });
     }
@@ -54,6 +55,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
   } catch (e) {
     if (e instanceof UnsafePathError) return NextResponse.json({ error: e.message }, { status: 400 });
+    if (e instanceof PrivateFileError) return NextResponse.json({ error: e.message }, { status: 403 });
     if (e && typeof e === "object" && "code" in e && (e.code === "EEXIST" || e.code === "ERR_FS_CP_EEXIST")) {
       return NextResponse.json({ error: "같은 이름의 파일/폴더가 이미 대상 위치에 있습니다." }, { status: 409 });
     }

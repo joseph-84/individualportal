@@ -5,6 +5,7 @@ import { PAGES, UTILITY_PAGES } from "@/lib/constants";
 import type { PageDef, PageKey } from "@/lib/types";
 import { pageKeyToPath, pathToPageKey } from "@/lib/routing";
 import { logoutAction } from "@/app/actions/auth";
+import { clearDeviceKeys } from "@/lib/vault-crypto";
 import { useMobileNav } from "@/lib/mobile-nav-context";
 import { Icon } from "./Icon";
 
@@ -170,7 +171,12 @@ export function Sidebar({ userName, allowedPages }: { userName: string; allowedP
             ⚙
           </button>
         )}
-        <form action={logoutAction}>
+        <form
+          action={async () => {
+            await clearDeviceKeys().catch(() => {});
+            await logoutAction();
+          }}
+        >
           <button
             type="submit"
             title="로그아웃"

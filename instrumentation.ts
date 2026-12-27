@@ -5,9 +5,16 @@ export async function register() {
   if (g.__portalSchedulerStarted) return;
   g.__portalSchedulerStarted = true;
 
-  const { prisma } = await import("./lib/prisma");
+  const { prisma, encryptLegacyRows } = await import("./lib/prisma");
   const { matchesCron } = await import("./lib/cron");
   const { executeScript } = await import("./lib/run-script");
+
+  try {
+    const converted = await encryptLegacyRows();
+    if (converted) console.log(`[encryption] encrypted ${converted} existing rows`);
+  } catch (err) {
+    console.error("[encryption] personal data is unavailable:", err instanceof Error ? err.message : err);
+  }
 
   const firedThisMinute = new Set<string>();
   let lastMinuteKey = "";

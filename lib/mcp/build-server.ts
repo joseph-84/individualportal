@@ -4,13 +4,15 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { prisma } from "@/lib/prisma";
 import type { CurrentUser } from "@/lib/session";
-import { listDir, readFileBuffer, writeFile as writeFsFile, deleteEntry, renameOrMoveEntry, ensureDir, UnsafePathError } from "@/lib/files";
+import { listDir, readFileBuffer, deleteEntry, renameOrMoveEntry, ensureDir, UnsafePathError } from "@/lib/files";
 import { listScriptFiles, readScriptFile, writeScriptFile } from "@/lib/scripts-fs";
 import { executeScript, ScriptRunError } from "@/lib/run-script";
 import { generateShareToken } from "@/lib/share";
 import { writeAudit } from "@/lib/audit";
 import { nextCompletedAt, cascadeParentCompletion } from "@/lib/todo-status";
-import { normalizeUrl, nextFavoriteOrder } from "@/lib/favorites";
+import { nextFavoriteOrder } from "@/lib/favorites";
+import { normalizeUrl } from "@/lib/private-item";
+import { PrivateFileError, privateOwnerOf, writeUserFile } from "@/lib/private-files";
 import { nextStickySpot, nextStickyNoteZ } from "@/lib/sticky-notes";
 
 function ok(data: unknown): CallToolResult {
@@ -42,6 +44,14 @@ const CONFIRM_FIELD = {
 const CONFIRM_NOTE =
   " confirm 없이(또는 false로) 먼저 호출해 계획을 확인하고, 그 내용을 사용자에게 보여준 뒤 동의를 받으면 confirm:true로 다시 호출하세요.";
 
+const PRIVATE_LOCKED = "비공개(Private) 항목은 서버에서 읽거나 수정할 수 없습니다. 포털 웹 화면에서 수정하도록 사용자에게 안내하세요.";
+
+/** Private items only have placeholders in their readable columns; replace the ciphertext with
+ * a flag so the model knows why. */
+function visible<T extends { privateData: string | null }>({ privateData, ...row }: T) {
+  return privateData ? { ...row, private: true } : row;
+}
+
 /** Builds a fresh McpServer bound to `user`. Callers only pass the admin (lib/api-auth.ts,
  * lib/oauth.ts), who may use every tool; todos/favorites/notes are personal data, so those tools
  * only ever touch rows owned by `user`. */
@@ -61,7 +71,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       if (status !== undefined) where.status = status;
       if (parentId !== undefined) where.parentId = parentId;
       const todos = await prisma.todo.findMany({ where, orderBy: { order: "asc" } });
-      return ok(todos);
+      return ok(todos.map(visible));
     }
   );
 
@@ -110,7 +120,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
           ownerId: user.id,
         },
       });
-      return ok(todo);
+      return ok(visible(todo));
     }
   );
 
@@ -132,6 +142,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     },
     async ({ id, dueAt, status, ...rest }) => {
       const existing = await prisma.todo.findUniqueOrThrow({ where: { id, ownerId: user.id } });
+      if (existing.privateData) return err(PRIVATE_LOCKED);
       const todo = await prisma.todo.update({
         where: { id, ownerId: user.id },
         data: {
@@ -141,7 +152,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
         },
       });
       await cascadeParentCompletion(id);
-      return ok(todo);
+      return ok(visible(todo));
     }
   );
 
@@ -169,7 +180,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       else if (afterOrder !== null) newOrder = afterOrder - 1000;
       else newOrder = 1000;
       const todo = await prisma.todo.update({ where: { id, ownerId: user.id }, data: { order: newOrder } });
-      return ok(todo);
+      return ok(visible(todo));
     }
   );
 
@@ -202,6 +213,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
 
   server.registerTool("read_file", { title: "파일 읽기", description: "텍스트 파일 내용을 읽습니다 (최대 200KB). 바이너리 파일은 지원하지 않습니다.", inputSchema: { path: z.string() } }, async ({ path: relPath }) => {
     try {
+      if (await privateOwnerOf(relPath)) return err(PRIVATE_LOCKED);
       const buf = await readFileBuffer(relPath);
       return ok(buf.toString("utf-8").slice(0, 200_000));
     } catch (e) {
@@ -211,11 +223,11 @@ export function buildMcpServer(user: CurrentUser): McpServer {
 
   server.registerTool("write_file", { title: "파일 쓰기", description: "텍스트 파일을 생성하거나 덮어씁니다.", inputSchema: { path: z.string(), content: z.string() } }, async ({ path: relPath, content }) => {
     try {
-      await writeFsFile(relPath, Buffer.from(content, "utf-8"));
+      await writeUserFile(relPath, Buffer.from(content, "utf-8"), { userId: user.id });
       await writeAudit(user, "file.write", relPath, { via: "mcp" });
       return ok({ written: relPath });
     } catch (e) {
-      return err(e instanceof UnsafePathError ? e.message : "파일을 쓸 수 없습니다.");
+      return err(e instanceof UnsafePathError || e instanceof PrivateFileError ? e.message : "파일을 쓸 수 없습니다.");
     }
   });
 
@@ -271,6 +283,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     },
     async ({ path: relPath, scope, email, permission, expiresInDays }) => {
       if (scope === "email_otp" && !email) return err("email_otp 방식은 email이 필요합니다.");
+      if (await privateOwnerOf(relPath)) return err("비공개 문서는 공유할 수 없습니다.");
       const token = generateShareToken();
       const expiresAt = expiresInDays ? new Date(Date.now() + expiresInDays * 86_400_000) : null;
       await prisma.shareLink.create({
@@ -350,8 +363,10 @@ export function buildMcpServer(user: CurrentUser): McpServer {
 
   // ---------- favorites ----------
   server.registerTool("list_favorites", { title: "즐겨찾기 목록", description: "즐겨찾기(문서·URL) 목록을 조회합니다.", inputSchema: { folder: z.string().optional() } }, async ({ folder }) => {
-    const favorites = await prisma.favorite.findMany({ where: { ownerId: user.id, folder }, orderBy: [{ folder: "asc" }, { title: "asc" }] });
-    return ok(favorites);
+    // folder/title are encrypted in the database, so filter and sort here.
+    const all = await prisma.favorite.findMany({ where: { ownerId: user.id } });
+    const favorites = all.filter((f) => folder === undefined || f.folder === folder);
+    return ok(favorites.sort((a, b) => a.folder.localeCompare(b.folder, "ko") || a.title.localeCompare(b.title, "ko")).map(visible));
   });
 
   server.registerTool(
@@ -359,9 +374,9 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     { title: "즐겨찾기 추가", description: "새 즐겨찾기를 추가합니다.", inputSchema: { title: z.string(), url: z.string(), folder: z.string().optional() } },
     async (args) => {
       const folder = args.folder || "";
-      const order = await nextFavoriteOrder(user.id, folder);
+      const order = await nextFavoriteOrder(user.id);
       const favorite = await prisma.favorite.create({ data: { title: args.title, url: normalizeUrl(args.url), folder, order, ownerId: user.id } });
-      return ok(favorite);
+      return ok(visible(favorite));
     }
   );
 
@@ -369,8 +384,10 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     "update_favorite",
     { title: "즐겨찾기 수정", description: "즐겨찾기의 제목·URL·폴더를 수정합니다.", inputSchema: { id: z.string(), title: z.string().optional(), url: z.string().optional(), folder: z.string().optional() } },
     async ({ id, ...rest }) => {
+      const existing = await prisma.favorite.findUniqueOrThrow({ where: { id, ownerId: user.id } });
+      if (existing.privateData) return err(PRIVATE_LOCKED);
       const favorite = await prisma.favorite.update({ where: { id, ownerId: user.id }, data: rest });
-      return ok(favorite);
+      return ok(visible(favorite));
     }
   );
 
@@ -391,7 +408,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
   // ---------- sticky notes ----------
   server.registerTool("list_notes", { title: "메모 목록", description: "메모 목록을 조회합니다(쌓임 순서).", inputSchema: {} }, async () => {
     const notes = await prisma.stickyNote.findMany({ where: { ownerId: user.id }, orderBy: { z: "asc" } });
-    return ok(notes);
+    return ok(notes.map(visible));
   });
 
   server.registerTool(
@@ -403,7 +420,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       const note = await prisma.stickyNote.create({
         data: { content: args.content ?? "", color: args.color ?? spot.color, x: spot.x, y: spot.y, z, ownerId: user.id },
       });
-      return ok(note);
+      return ok(visible(note));
     }
   );
 
@@ -425,8 +442,10 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       },
     },
     async ({ id, ...rest }) => {
+      const existing = await prisma.stickyNote.findUniqueOrThrow({ where: { id, ownerId: user.id } });
+      if (existing.privateData) return err(PRIVATE_LOCKED);
       const note = await prisma.stickyNote.update({ where: { id, ownerId: user.id }, data: rest });
-      return ok(note);
+      return ok(visible(note));
     }
   );
 
@@ -437,7 +456,7 @@ export function buildMcpServer(user: CurrentUser): McpServer {
       const note = await prisma.stickyNote.findUnique({ where: { id, ownerId: user.id } });
       if (!note) return err("메모를 찾을 수 없습니다.");
       if (confirm !== true) {
-        return ok({ preview: true, message: `메모 "${(note.content || "(빈 메모)").slice(0, 30)}"을(를) 삭제하려 합니다. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.` });
+        return ok({ preview: true, message: `메모 "${(note.privateData ? note.title : note.content || "(빈 메모)").slice(0, 30)}"을(를) 삭제하려 합니다. 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.` });
       }
       await prisma.stickyNote.delete({ where: { id, ownerId: user.id } });
       return ok({ deleted: id });

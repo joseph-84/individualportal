@@ -22,10 +22,12 @@ export async function searchAction(query: string): Promise<SearchResult[]> {
 
   if (accessLevel(user, "todos")) {
     const todos = await prisma.todo.findMany({
-      where: { ownerId: user.id, title: { contains: q, mode: "insensitive" } },
-      take: 5,
+      where: { ownerId: user.id, privateData: null },
+      orderBy: { createdAt: "desc" },
     });
-    for (const t of todos) results.push({ kind: "todo", id: t.id, title: t.title, subtitle: t.project || "할일", href: "/todos" });
+    // Titles are encrypted in the database, so matching happens here.
+    const needle = q.toLowerCase();
+    for (const t of todos.filter((t) => t.title.toLowerCase().includes(needle)).slice(0, 5)) results.push({ kind: "todo", id: t.id, title: t.title, subtitle: t.project || "할일", href: "/todos" });
   }
 
   if (!accessLevel(user, "files")) return results;

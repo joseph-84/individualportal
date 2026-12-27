@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useTransition, useActionState } from "react";
 import { changeOwnPasswordAction, logoutAllSessionsAction, type ChangePasswordState } from "@/app/actions/auth";
+import { clearDeviceKeys } from "@/lib/vault-crypto";
+import { useVault } from "./VaultProvider";
 import { listApiTokensAction, createApiTokenAction, revokeApiTokenAction, type CreateTokenState } from "@/app/actions/tokens";
 
 const initial: ChangePasswordState = {};
@@ -62,12 +64,36 @@ function SessionSection() {
       <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>세션</div>
       <div style={{ fontSize: 12, color: "var(--ink3)", marginBottom: 10 }}>다른 기기에 로그인된 세션을 포함해 모두 로그아웃합니다.</div>
       <button
-        onClick={() => startLogoutAll(() => logoutAllSessionsAction())}
+        onClick={() => startLogoutAll(async () => {
+          await clearDeviceKeys().catch(() => {});
+          await logoutAllSessionsAction();
+        })}
         disabled={loggingOutAll}
         style={{ height: 32, padding: "0 14px", border: "1px solid var(--line)", borderRadius: 7, background: "var(--panel2)", color: "var(--ink2)", fontSize: 12.5, cursor: loggingOutAll ? "default" : "pointer" }}
       >
         {loggingOutAll ? "처리 중..." : "모든 기기에서 로그아웃"}
       </button>
+    </section>
+  );
+}
+
+function VaultSection() {
+  const vault = useVault();
+  const button = { height: 32, padding: "0 14px", border: "1px solid var(--line)", borderRadius: 7, background: "var(--panel2)", color: "var(--ink2)", fontSize: 12.5, cursor: "pointer" } as const;
+  return (
+    <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 18px" }}>
+      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>🔒 Private 암호문구</div>
+      <div style={{ fontSize: 12, color: "var(--ink3)", marginBottom: 10 }}>
+        Private 항목을 여는 암호문구입니다. 서버에 저장되지 않으므로 암호문구와 복구 키를 모두 잃으면 복구할 수 없습니다. {vault.unlocked ? "이 기기는 잠금이 풀려 있습니다." : "이 기기는 잠겨 있습니다."}
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        {vault.unlocked ? (
+          <button onClick={() => vault.lockDevice()} style={button}>이 기기 잠그기</button>
+        ) : (
+          <button onClick={() => vault.requestUnlock()} style={button}>잠금 해제 / 설정</button>
+        )}
+        <button onClick={() => vault.openChangePassphrase()} style={button}>암호문구 변경</button>
+      </div>
     </section>
   );
 }
@@ -211,6 +237,7 @@ export function AccountClient({ name, email, isAdmin, mcpUrl }: { name: string; 
 
       {isAdmin && <PasswordSection />}
       <SessionSection />
+      <VaultSection />
       {isAdmin && <ApiTokenSection mcpUrl={mcpUrl} />}
       {isAdmin && <ExtensionDownloadSection />}
     </div>

@@ -34,6 +34,23 @@
 3. `.env`에 `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`을 설정합니다.
 4. 동의 화면이 테스트 모드라면 로그인할 사용자를 Google Cloud의 Test users에도 추가합니다.
 
+## 데이터 암호화
+
+| | 기본(서버 키) | 🔒 Private |
+|---|---|---|
+| 대상 | 할일·메모·즐겨찾기의 글 내용, Google Calendar 토큰 전부 | 할일·메모·즐겨찾기·문서(.md/.html) 중 체크한 항목 |
+| 암호화 위치 | 서버(`DATA_ENCRYPTION_KEY`에서 사용자별 키를 만들어 AES-256-GCM) | 브라우저(암호문구로 보호한 키, AES-256-GCM) |
+| DB·백업 파일만 가진 사람 | 볼 수 없음 | 볼 수 없음 |
+| 서버 관리자 | 볼 수 있음(키가 서버에 있음) | 볼 수 없음 |
+| 상단 검색·MCP | 사용 가능 | 제외 ("🔒 비공개 항목"으로만 표시) |
+
+- Private를 처음 쓸 때 암호문구(12자 이상)를 정하고 **복구 키**를 한 번 보여 줍니다. 이후 기기마다 한 번만 입력하면 되고, 로그아웃하거나 `/account`에서 "이 기기 잠그기"를 누르면 다시 잠깁니다. **암호문구와 복구 키를 모두 잃으면 아무도 복구할 수 없습니다.**
+- Private 문서는 만든 사람만 열 수 있고 공유할 수 없습니다. 기존 문서를 Private로 바꾸면 그 문서의 공유 링크는 모두 취소됩니다.
+- **암호화하지 않는 것**: 일반 파일의 내용, 파일 이름, 날짜·상태·순서·색상·위치 같은 부가 정보, 항목의 개수. Private로 바꾸기 전에 만든 백업이나 파일 사본에는 이전 내용이 남습니다.
+- **한계**: Private 화면의 코드도 이 서버가 내려보냅니다. 서버 관리자가 코드를 바꿔 배포하면 그 뒤에 입력하는 암호문구를 가로챌 수 있습니다. 저장된 데이터를 들여다보는 것은 막지만, 악의적으로 바뀐 서버까지 막지는 못합니다.
+- 암호화 전에 저장된 데이터는 서버가 시작할 때 자동으로 암호화됩니다. 이 변환은 되돌릴 수 없으므로 **먼저 DB를 백업**하세요. 키가 없거나 기존 데이터와 맞지 않으면 변환하지 않고 `[encryption]` 오류를 로그에 남깁니다.
+- 암호화된 필드(`lib/data-crypto.ts`의 `ENCRYPTED_FIELDS`)로는 DB에서 검색·정렬할 수 없습니다. 읽어 온 뒤 코드에서 거르세요.
+
 ## 핵심 기능
 
 | 페이지 | 설명 |
@@ -194,6 +211,8 @@ MCP 클라이언트(모델)가 이 2단계를 실제로 따르는지는 도구 �
 | | `delete_note` | 메모 삭제 |
 | 감사 로그 | `list_audit_log` | 계정·스크립트·파일·공유 변경 이력 조회 |
 
+🔒 Private 항목은 목록에 `private: true`와 "🔒 비공개 항목"으로만 나옵니다. 서버가 내용을 모르기 때문에 읽기·수정·공유는 거부되고, 할일 순서 변경·삭제처럼 내용이 필요 없는 작업만 됩니다. 암호문구를 다루는 도구는 없습니다.
+
 각 도구는 웹 UI가 호출하는 것과 동일한 `lib/` 함수(파일 경로 안전 검사, 화이트리스트 스크립트 검증, 감사 로그 기록 등)를 그대로 거치므로 동작·안전장치가 웹과 동일합니다. 계정 추가나 접근 권한을 다루는 도구는 없습니다. 외부 AI가 권한을 바꿀 수 없도록 의도적으로 뺐습니다.
 
 ## 로컬 개발 환경 실행
@@ -205,6 +224,7 @@ npm install
 # 2. 환경변수 설정
 cp .env.example .env
 # .env의 SESSION_SECRET을 openssl rand -base64 32 등으로 교체 권장
+# DATA_ENCRYPTION_KEY는 필수: openssl rand -base64 32 결과를 넣고 따로 보관
 # 파일 공유 OTP를 쓰려면 GMAIL_USER/GMAIL_APP_PASSWORD도 설정
 
 # 3. PostgreSQL 기동 (docker compose가 db 서비스만 띄움)
@@ -226,6 +246,7 @@ npm run dev
 |---|---|
 | `DATABASE_URL` | PostgreSQL 연결 문자열 |
 | `SESSION_SECRET` | 세션 JWT 서명 키. 반드시 무작위 값으로 교체 |
+| `DATA_ENCRYPTION_KEY` | 개인 데이터 암호화 키(필수, `openssl rand -base64 32`). **잃거나 바꾸면 데이터를 복구할 수 없습니다.** DB 백업과 다른 곳에 사본을 보관하세요 ([데이터 암호화](#데이터-암호화) 참고) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 시드 시 생성되는 계정 (upsert이므로 재시드해도 안전) |
 | `SYNC_FOLDER_PATH` | 파일 브라우저가 노출할 실제 폴더 경로 |
 | `SCRIPTS_PATH` | 화이트리스트 자동화 스크립트가 위치한 폴더 경로 |
@@ -276,12 +297,17 @@ lib/
   run-script.ts    화이트리스트 스크립트 실행 공통 로직
   cron.ts          5필드 cron 파서/매처, 한글 라벨 변환
   audit.ts         감사 로그 기록 헬퍼
-  markdown.ts      마크다운/HTML 문서 렌더링 + sanitize
+  render-html.ts   마크다운/HTML 렌더링 + sanitize (서버와 브라우저 공용)
+  markdown.ts      공유 문서 페이지 렌더링
+  prisma.ts        Prisma 클라이언트 (저장·조회 시 자동 암호화/복호화, 기존 데이터 변환)
+  data-crypto.ts   서버 키 암호화, 암호화 대상 필드 목록
+  vault-crypto.ts  Private용 브라우저 암호화 (암호문구, 복구 키)
+  private-item.ts / private-files.ts   Private 항목·문서 형식과 덮어쓰기 방지
   mcp/build-server.ts  MCP 툴 29개 등록
 prisma/
   schema.prisma    DB 스키마
   seed.ts          계정/데모 데이터 시드
-instrumentation.ts 서버 시작 시 cron 스케줄러 기동 (30초 tick)
+instrumentation.ts 서버 시작 시 기존 데이터 암호화, cron 스케줄러 기동 (30초 tick)
 proxy.ts           인증 안 된 요청을 로그인 페이지로 리다이렉트. /api, /mcp, /share는 자체 인증을 쓰므로 통과시킴. 리버스 프록시 뒤에서 X-Forwarded-Proto/Host를 신뢰해 리다이렉트 URL을 만듦
 ```
 

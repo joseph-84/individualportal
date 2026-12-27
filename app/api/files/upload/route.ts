@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import path from "node:path";
 import { apiRequirePerm } from "@/lib/guard";
-import { writeFile, UnsafePathError } from "@/lib/files";
+import { UnsafePathError } from "@/lib/files";
+import { PrivateFileError, writeUserFile } from "@/lib/private-files";
 
 export async function POST(req: NextRequest) {
   const auth = await apiRequirePerm("files", 2);
@@ -20,10 +21,11 @@ export async function POST(req: NextRequest) {
   const relPath = path.posix.join(dir, file.name);
 
   try {
-    await writeFile(relPath, bytes);
+    await writeUserFile(relPath, bytes, { userId: auth.user.id });
     return NextResponse.json({ ok: true, path: relPath });
   } catch (e) {
     if (e instanceof UnsafePathError) return NextResponse.json({ error: e.message }, { status: 400 });
+    if (e instanceof PrivateFileError) return NextResponse.json({ error: e.message }, { status: 403 });
     return NextResponse.json({ error: "업로드에 실패했습니다." }, { status: 500 });
   }
 }

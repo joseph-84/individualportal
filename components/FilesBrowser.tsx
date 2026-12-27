@@ -1,6 +1,10 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { formatPrivateDoc, parsePrivateDoc } from "@/lib/private-item";
+import { PrivateToggle } from "./PrivateToggle";
+import { UnlockPrompt } from "./PrivateDocView";
+import { useVault } from "./VaultProvider";
 import { ShareDialog } from "./ShareDialog";
 import { MoveCopyDialog } from "./MoveCopyDialog";
 import { DocEditor } from "./DocEditor";
@@ -218,18 +222,19 @@ function CreateDocForm({
   onCreateDisk,
   onDone,
 }: {
-  onCreateDisk: (name: string, format: "md" | "html") => Promise<string | void>;
+  onCreateDisk: (name: string, format: "md" | "html", isPrivate: boolean) => Promise<string | void>;
   onDone: () => void;
 }) {
   const [diskName, setDiskName] = useState("");
   const [diskFormat, setDiskFormat] = useState<"md" | "html">("md");
+  const [isPrivate, setIsPrivate] = useState(false);
   const [diskPending, setDiskPending] = useState(false);
   const [diskError, setDiskError] = useState<string | null>(null);
 
   const submitDisk = async () => {
     setDiskError(null);
     setDiskPending(true);
-    const err = await onCreateDisk(diskName, diskFormat);
+    const err = await onCreateDisk(diskName, diskFormat, isPrivate);
     setDiskPending(false);
     if (err) setDiskError(err);
   };
@@ -246,6 +251,8 @@ function CreateDocForm({
         <option value="md">마크다운 (.md)</option>
         <option value="html">HTML (.html)</option>
       </select>
+      <PrivateToggle checked={isPrivate} onChange={setIsPrivate} />
+      {isPrivate && <div style={{ fontSize: 11, color: "var(--ink3)" }}>파일 이름은 암호화되지 않습니다.</div>}
       <div style={{ display: "flex", gap: 5 }}>
         <button type="button" onClick={submitDisk} disabled={diskPending} style={{ flex: 1, height: 26, border: 0, borderRadius: 5, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
           {diskPending ? "생성 중..." : "생성"}
@@ -289,6 +296,15 @@ export function FilesBrowser({
   // 문서(.md/.html) 상태 -- 열면 항상 바로 편집 가능(RichDocEditor), 뷰어/에디터 모드 구분 없음.
   const [docSource, setDocSource] = useState("");
   const [lastSavedSource, setLastSavedSource] = useState("");
+  // A ref as well as state: a pending autosave must see the current value, not the one from the
+  // render that scheduled it, or it could send a just-made-Private document in plaintext.
+  const [docPrivate, setDocPrivateState] = useState(false);
+  const docPrivateRef = useRef(false);
+  const setDocPrivate = (v: boolean) => {
+    docPrivateRef.current = v;
+    setDocPrivateState(v);
+  };
+  const vault = useVault();
   const [docPending, setDocPending] = useState(false);
   const [docSavedAt, setDocSavedAt] = useState<string | null>(null);
 
@@ -325,18 +341,34 @@ export function FilesBrowser({
     setDocSource("");
     setLastSavedSource("");
     setDocSavedAt(null);
+    setDocPrivate(false);
 
     if (entry.ext === "MD" || entry.ext === "HTML") {
       const [renderRes, contentRes] = await Promise.all([
         fetch(`/api/files/render?path=${encodeURIComponent(entry.relPath)}`),
         fetch(`/api/files/content?path=${encodeURIComponent(entry.relPath)}`),
       ]);
+      const text = contentRes.ok ? await contentRes.text() : null;
+      const sealed = text === null ? null : parsePrivateDoc(text);
+      if (sealed) {
+        setDocPrivate(true);
+        if (sealed.ownerId !== vault.userId) return setPreview({ kind: "private-other" });
+        try {
+          const source = await vault.decrypt<string>("doc", sealed.blob);
+          const html = canWrite ? "" : (await import("@/lib/render-html")).renderNote(source, entry.ext === "HTML" ? "html" : "md");
+          setDocSource(source);
+          setLastSavedSource(source);
+          setPreview({ kind: "doc", html });
+        } catch {
+          setPreview({ kind: "private-locked" });
+        }
+        return;
+      }
       if (renderRes.ok) {
         const data = await renderRes.json();
         setPreview({ kind: "doc", html: data.html });
       }
-      if (contentRes.ok) {
-        const text = await contentRes.text();
+      if (text !== null) {
         setDocSource(text);
         setLastSavedSource(text);
       }
@@ -420,11 +452,12 @@ export function FilesBrowser({
     ensureLoaded(dir, true);
   };
 
-  const createDiskDoc = async (name: string, format: "md" | "html"): Promise<string | void> => {
+  const createDiskDoc = async (name: string, format: "md" | "html", isPrivate: boolean): Promise<string | void> => {
     const trimmed = name.trim();
     if (!trimmed) return "파일 이름을 입력하세요.";
     const path = dir ? `${dir}/${trimmed}.${format}` : `${trimmed}.${format}`;
-    const content = format === "html" ? `<h1>${trimmed}</h1>\n<p></p>\n` : `# ${trimmed}\n\n`;
+    const template = format === "html" ? `<h1>${trimmed}</h1>\n<p></p>\n` : `# ${trimmed}\n\n`;
+    const content = isPrivate ? formatPrivateDoc(vault.userId, await vault.encrypt("doc", template)) : template;
     const res = await fetch("/api/files", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -522,31 +555,64 @@ export function FilesBrowser({
     }
   };
 
-  const saveDoc = async () => {
+  /** `makePrivate` changes the document's Private state along with this save. */
+  const saveDoc = async (makePrivate?: boolean) => {
     if (!selected) return;
     const contentToSave = docSource;
     const path = selected.relPath;
+    const isPrivate = makePrivate ?? docPrivateRef.current;
+    let content = contentToSave;
+    if (isPrivate) {
+      try {
+        content = formatPrivateDoc(vault.userId, await vault.encrypt("doc", contentToSave));
+      } catch {
+        alert("비공개 문서가 잠겨 있어 저장하지 못했습니다. 문서를 다시 열어 잠금을 해제하세요.");
+        return;
+      }
+    }
+    if (makePrivate) docPrivateRef.current = true;
     setDocPending(true);
     const res = await fetch("/api/files", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "write", path, content: contentToSave }),
+      body: JSON.stringify({ action: "write", path, content, unprivate: makePrivate === false }),
     });
     setDocPending(false);
     if (res.ok) {
       setDocSavedAt(new Date().toLocaleTimeString("ko-KR"));
       setLastSavedSource(contentToSave);
+      if (makePrivate !== undefined) setDocPrivate(makePrivate);
+      if (isPrivate) return;
       const renderRes = await fetch(`/api/files/render?path=${encodeURIComponent(path)}`);
       if (renderRes.ok) {
         const data = await renderRes.json();
         setPreview((p) => (p ? { ...p, html: data.html } : p));
       }
     } else {
+      docPrivateRef.current = docPrivate;
       const data = await res.json().catch(() => ({}));
       alert(data.error || "저장할 수 없습니다.");
     }
   };
 
+  const togglePrivate = (next: boolean) => {
+    const question = next
+      ? "Private 문서로 바꿀까요? 다른 사용자는 볼 수 없게 되고, 이 문서의 공유 링크는 모두 취소됩니다."
+      : "일반 문서로 바꿀까요? 파일 권한이 있는 사용자와 서버 관리자가 볼 수 있게 됩니다.";
+    if (confirm(question)) void saveDoc(next);
+  };
+
+  const downloadPrivate = () => {
+    if (!selected) return;
+    const url = URL.createObjectURL(new Blob([docSource], { type: "application/octet-stream" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = selected.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const docReady = preview?.kind === "doc";
   const docDirty = isDoc && docSource !== lastSavedSource;
 
   // Autosave: 1.2s after the user stops typing, save automatically so a save never depends on
@@ -764,14 +830,15 @@ export function FilesBrowser({
         {selected && (
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
-              <div style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selected.name}</div>
-              {isDoc && canWrite && (
+              <div title={selected.name} style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selected.name}</div>
+              {isDoc && canWrite && docReady && (
                 <>
+                  <PrivateToggle checked={docPrivate} onChange={togglePrivate} disabled={docPending} hint={false} />
                   <span style={{ fontSize: 11.5, color: docPending ? "var(--ink3)" : docDirty ? "var(--warn)" : "var(--ink3)" }}>
                     {docPending ? "저장 중..." : docDirty ? "저장 안 됨" : docSavedAt ? `${docSavedAt} 저장됨` : `최종 수정 ${new Date(selected.mtime).toLocaleString("ko-KR")}`}
                   </span>
                   <button
-                    onClick={saveDoc}
+                    onClick={() => saveDoc()}
                     disabled={docPending}
                     style={{ height: 26, padding: "0 12px", border: 0, borderRadius: 6, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12, fontWeight: 600, cursor: docPending ? "default" : "pointer", opacity: docPending ? 0.6 : 1 }}
                   >
@@ -789,12 +856,17 @@ export function FilesBrowser({
                 ⤢ 새 창에서 보기
               </button>
               <a
-                href={`${contentUrl}&download=1`}
+                href={docPrivate ? "#" : `${contentUrl}&download=1`}
+                onClick={(e) => {
+                  if (!docPrivate) return;
+                  e.preventDefault();
+                  if (docReady) downloadPrivate();
+                }}
                 style={{ height: 27, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel2)", color: "var(--ink2)", fontSize: 11.5, display: "flex", alignItems: "center", textDecoration: "none" }}
               >
                 ↓ 다운로드
               </a>
-              {canWrite && (
+              {canWrite && !docPrivate && (
                 <button
                   onClick={() => setSharing(true)}
                   style={{ height: 27, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel2)", color: "var(--ink2)", fontSize: 11.5, cursor: "pointer" }}
@@ -829,6 +901,8 @@ export function FilesBrowser({
               </button>
             </div>
             {!preview && <div style={{ padding: 24, fontSize: 12.5, color: "var(--ink3)" }}>불러오는 중...</div>}
+            {preview?.kind === "private-other" && <div style={{ padding: 30, fontSize: 12.5, color: "var(--ink3)", textAlign: "center" }}>🔒 다른 사용자의 비공개 문서입니다.</div>}
+            {preview?.kind === "private-locked" && <UnlockPrompt onUnlock={async () => (await vault.requestUnlock()) && loadPreview(selected)} />}
             {preview?.kind === "doc" && (
               <DocEditor
                 canWrite={canWrite}

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import path from "node:path";
 import { apiRequirePerm } from "@/lib/guard";
 import { readFileBuffer, UnsafePathError } from "@/lib/files";
+import { parsePrivateDoc } from "@/lib/private-item";
 import { renderNote } from "@/lib/markdown";
 
 /** Renders a .md/.html file to sanitized viewer HTML — the same rendering the document
@@ -21,6 +22,8 @@ export async function GET(req: NextRequest) {
 
   try {
     const buf = await readFileBuffer(relPath);
+    // The server can't read these; the browser decrypts and renders them itself.
+    if (parsePrivateDoc(buf.toString("utf-8"))) return NextResponse.json({ private: true, html: "" });
     const format = ext === "HTML" ? "html" : "md";
     return NextResponse.json({ title: path.basename(relPath, path.extname(relPath)), html: renderNote(buf.toString("utf-8"), format) });
   } catch (e) {

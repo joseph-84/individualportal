@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requirePerm } from "@/lib/guard";
 import { generateShareToken, type ShareScope, type SharePermission } from "@/lib/share";
+import { privateOwnerOf } from "@/lib/private-files";
 import { writeAudit } from "@/lib/audit";
 
 export async function listShareLinksAction(relPath: string) {
@@ -33,6 +34,8 @@ export async function createShareLinkAction(
   if (expiresInDays != null && (!Number.isFinite(expiresInDays) || expiresInDays <= 0)) {
     return { error: "잘못된 만료 기간입니다." };
   }
+
+  if (await privateOwnerOf(relPath)) return { error: "비공개 문서는 공유할 수 없습니다." };
 
   const token = generateShareToken();
   const expiresAt = expiresInDays ? new Date(Date.now() + expiresInDays * 86_400_000) : null;

@@ -2,6 +2,7 @@ import { pageAccess } from "@/lib/guard";
 import { accessLevel } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { recentFiles } from "@/lib/files";
+import { PrivateTitle } from "@/components/PrivateToggle";
 import { TodoCheckbox } from "@/components/TodoCheckbox";
 import Link from "next/link";
 
@@ -89,10 +90,10 @@ export default async function DashboardPage() {
                     textDecoration: t.status === "done" ? "line-through" : "none",
                   }}
                 >
-                  {t.title}
+                  {t.privateData ? <PrivateTitle blob={t.privateData} fallback={t.title} /> : t.title}
                 </div>
                 {t.repeat && <span style={{ fontFamily: "var(--font-mono), monospace", fontSize: 10.5, color: "var(--ink3)" }}>↻{t.repeat}</span>}
-                <span style={{ fontSize: 10.5, fontWeight: 500, padding: "2px 7px", borderRadius: 999, background: tagBg, color: tagFg }}>{t.tag}</span>
+                {t.tag && <span style={{ fontSize: 10.5, fontWeight: 500, padding: "2px 7px", borderRadius: 999, background: tagBg, color: tagFg }}>{t.tag}</span>}
               </div>
             );
           })}

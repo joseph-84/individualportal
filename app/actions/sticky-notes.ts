@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requirePerm } from "@/lib/guard";
 import { writeAudit } from "@/lib/audit";
+import { assertPrivateBlob, PRIVATE_TITLE } from "@/lib/private-item";
 import { nextStickySpot, nextStickyNoteZ } from "@/lib/sticky-notes";
 
 // Audit entries record only the id: notes are private to their owner, the audit log is not.
@@ -19,7 +20,7 @@ export async function createStickyNoteAction() {
 
 export async function updateStickyNoteContentAction(id: string, content: string) {
   const user = await requirePerm("notes", 2);
-  await prisma.stickyNote.update({ where: { id, ownerId: user.id }, data: { content } });
+  await prisma.stickyNote.update({ where: { id, ownerId: user.id, privateData: null }, data: { content } });
   revalidatePath("/notes");
 }
 
@@ -31,7 +32,24 @@ export async function setStickyNoteColorAction(id: string, color: string) {
 
 export async function updateStickyNoteTitleAction(id: string, title: string) {
   const user = await requirePerm("notes", 2);
-  await prisma.stickyNote.update({ where: { id, ownerId: user.id }, data: { title } });
+  await prisma.stickyNote.update({ where: { id, ownerId: user.id, privateData: null }, data: { title } });
+  revalidatePath("/notes");
+}
+
+/** Makes a note Private, or saves an edit to one: title and content travel only as ciphertext. */
+export async function saveStickyNotePrivateAction(id: string, privateData: string) {
+  const user = await requirePerm("notes", 2);
+  await prisma.stickyNote.update({
+    where: { id, ownerId: user.id },
+    data: { privateData: assertPrivateBlob(privateData), title: PRIVATE_TITLE, content: "" },
+  });
+  revalidatePath("/notes");
+}
+
+/** Turns a Private note back into a normal one with the text the browser decrypted. */
+export async function makeStickyNotePublicAction(id: string, title: string, content: string) {
+  const user = await requirePerm("notes", 2);
+  await prisma.stickyNote.update({ where: { id, ownerId: user.id }, data: { privateData: null, title, content } });
   revalidatePath("/notes");
 }
 
