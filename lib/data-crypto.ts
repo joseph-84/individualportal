@@ -12,6 +12,8 @@ export const ENCRYPTED_FIELDS = {
   favorite: ["title", "url", "folder"],
   stickyNote: ["title", "content"],
   integration: ["accessToken", "refreshToken", "accountEmail"],
+  driveAccount: ["email", "accessToken", "refreshToken"],
+  driveRoot: ["name"],
 } as const;
 export type EncryptedModel = keyof typeof ENCRYPTED_FIELDS;
 

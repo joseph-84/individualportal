@@ -47,5 +47,7 @@ export async function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Upload routes are left out because Next cuts request bodies at 10MB once proxy has run.
+  // They enforce their own auth like every other /api route.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/files/upload|api/drive/upload).*)"],
 };
