@@ -1,6 +1,8 @@
 import { pageAccess } from "@/lib/guard";
+import { accessLevel } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { recentFiles } from "@/lib/files";
+import { PrivateTitle } from "@/components/PrivateToggle";
 import { TodoCheckbox } from "@/components/TodoCheckbox";
 import Link from "next/link";
 
@@ -17,25 +19,32 @@ const RUN_LABEL: Record<string, string> = { ok: "성공", running: "실행중", 
 const OP_COLOR: [string, string] = ["var(--accent-soft)", "var(--accent)"];
 
 export default async function DashboardPage() {
-  const { user, level } = await pageAccess("dashboard");
+  const { user } = await pageAccess("dashboard");
+  // Each widget follows the permission of the page it summarizes.
+  const todosLevel = accessLevel(user, "todos");
+  const showRuns = accessLevel(user, "automation") > 0;
+  const showFiles = accessLevel(user, "files") > 0;
 
   const [todos, incompleteCount, runs, weekRuns, errRuns, files] = await Promise.all([
-    prisma.todo.findMany({ where: { parentId: null }, orderBy: { order: "asc" }, take: 5 }),
-    prisma.todo.count({ where: { status: { not: "done" } } }),
-    prisma.scriptRun.findMany({ orderBy: { startedAt: "desc" }, take: 5, include: { script: true } }),
-    prisma.scriptRun.count({ where: { startedAt: { gte: new Date(Date.now() - 7 * 86400000) } } }),
-    prisma.scriptRun.findFirst({ where: { status: "err" }, orderBy: { startedAt: "desc" }, include: { script: true } }),
-    recentFiles(4),
+    todosLevel ? prisma.todo.findMany({ where: { ownerId: user.id, parentId: null }, orderBy: { order: "asc" }, take: 5 }) : [],
+    todosLevel ? prisma.todo.count({ where: { ownerId: user.id, status: { not: "done" } } }) : 0,
+    showRuns ? prisma.scriptRun.findMany({ orderBy: { startedAt: "desc" }, take: 5, include: { script: true } }) : [],
+    showRuns ? prisma.scriptRun.count({ where: { startedAt: { gte: new Date(Date.now() - 7 * 86400000) } } }) : 0,
+    showRuns ? prisma.scriptRun.findFirst({ where: { status: "err" }, orderBy: { startedAt: "desc" }, include: { script: true } }) : null,
+    showFiles ? recentFiles(4) : [],
   ]);
 
   const doneCount = todos.filter((t) => t.status === "done").length;
 
   const kpis = [
-    { label: "미완료 할일", value: String(incompleteCount), kind: "err" as const },
-    { label: "이번 주 자동 실행", value: String(weekRuns), kind: "ok" as const },
-    { label: "최근 실패", value: errRuns ? errRuns.script.file : "없음", kind: "warn" as const },
+    ...(todosLevel ? [{ label: "미완료 할일", value: String(incompleteCount) }] : []),
+    ...(showRuns
+      ? [
+          { label: "이번 주 자동 실행", value: String(weekRuns) },
+          { label: "최근 실패", value: errRuns ? errRuns.script.file : "없음" },
+        ]
+      : []),
   ];
-  const KPI_COLOR = { err: "var(--err)", ok: "var(--ok)", warn: "var(--warn)", dim: "var(--ink3)" };
 
   return (
     <>
@@ -52,8 +61,10 @@ export default async function DashboardPage() {
         ))}
       </div>
 
+      {!todosLevel && !showRuns && !showFiles && <div style={{ fontSize: 12.5, color: "var(--ink3)" }}>표시할 항목이 없습니다.</div>}
+
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px,1fr))", gap: 12, alignItems: "start" }}>
-        <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+        {todosLevel > 0 && <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "12px 15px", borderBottom: "1px solid var(--line2)" }}>
             <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>오늘의 할일</div>
             <div style={{ fontFamily: "var(--font-mono), monospace", fontSize: 11, color: "var(--ink3)" }}>{doneCount}/{todos.length} 완료</div>
@@ -66,7 +77,7 @@ export default async function DashboardPage() {
             const [tagBg, tagFg] = CHIP[t.tag || "개인"] || CHIP.개인;
             return (
               <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 15px", borderBottom: "1px solid var(--line2)" }}>
-                <TodoCheckbox id={t.id} done={t.status === "done"} canWrite={level === 2} />
+                <TodoCheckbox id={t.id} done={t.status === "done"} canWrite={todosLevel === 2} />
                 <div
                   style={{
                     flex: 1,
@@ -79,16 +90,16 @@ export default async function DashboardPage() {
                     textDecoration: t.status === "done" ? "line-through" : "none",
                   }}
                 >
-                  {t.title}
+                  {t.privateData ? <PrivateTitle blob={t.privateData} fallback={t.title} /> : t.title}
                 </div>
                 {t.repeat && <span style={{ fontFamily: "var(--font-mono), monospace", fontSize: 10.5, color: "var(--ink3)" }}>↻{t.repeat}</span>}
-                <span style={{ fontSize: 10.5, fontWeight: 500, padding: "2px 7px", borderRadius: 999, background: tagBg, color: tagFg }}>{t.tag}</span>
+                {t.tag && <span style={{ fontSize: 10.5, fontWeight: 500, padding: "2px 7px", borderRadius: 999, background: tagBg, color: tagFg }}>{t.tag}</span>}
               </div>
             );
           })}
-        </section>
+        </section>}
 
-        <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+        {showRuns && <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
           <div style={{ display: "flex", alignItems: "center", padding: "12px 15px", borderBottom: "1px solid var(--line2)" }}>
             <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>자동화 실행 상태</div>
             <Link href="/automation" style={{ marginLeft: "auto", fontSize: 12 }}>
@@ -128,9 +139,9 @@ export default async function DashboardPage() {
               </span>
             </div>
           ))}
-        </section>
+        </section>}
 
-        <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+        {showFiles && <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
           <div style={{ display: "flex", alignItems: "center", padding: "12px 15px", borderBottom: "1px solid var(--line2)" }}>
             <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>최근 파일 변경</div>
             <Link href="/files" style={{ marginLeft: "auto", fontSize: 12 }}>
@@ -163,7 +174,7 @@ export default async function DashboardPage() {
               </div>
             );
           })}
-        </section>
+        </section>}
       </div>
     </>
   );

@@ -1,12 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireUser } from "@/lib/guard";
+import { pageAccess } from "@/lib/guard";
 import { buildGoogleAuthUrl, GoogleNotConfiguredError } from "@/lib/google-calendar";
 import { externalOrigin } from "@/lib/origin";
 
 export const GOOGLE_OAUTH_STATE_COOKIE = "google_oauth_state";
 
 export async function GET(req: NextRequest) {
-  await requireUser();
+  await pageAccess("settings");
 
   const origin = externalOrigin(req.headers);
   const state = crypto.randomUUID();

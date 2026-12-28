@@ -7,14 +7,14 @@ import { prisma } from "./prisma";
 export const STICKY_COLORS = ["yellow", "pink", "blue", "green", "purple"] as const;
 export type StickyColor = (typeof STICKY_COLORS)[number];
 
-export async function nextStickyNoteZ(): Promise<number> {
-  const last = await prisma.stickyNote.findFirst({ orderBy: { z: "desc" } });
+export async function nextStickyNoteZ(ownerId: string): Promise<number> {
+  const last = await prisma.stickyNote.findFirst({ where: { ownerId }, orderBy: { z: "desc" } });
   return (last?.z ?? 0) + 1;
 }
 
 /** Default spot for a newly created note: cascades diagonally so new notes don't land
  * exactly on top of existing ones, and cycles through the fixed color palette. */
-export async function nextStickySpot(): Promise<{ x: number; y: number; color: StickyColor }> {
-  const count = await prisma.stickyNote.count();
+export async function nextStickySpot(ownerId: string): Promise<{ x: number; y: number; color: StickyColor }> {
+  const count = await prisma.stickyNote.count({ where: { ownerId } });
   return { x: 24 + (count % 6) * 36, y: 24 + (count % 6) * 36, color: STICKY_COLORS[count % STICKY_COLORS.length] };
 }

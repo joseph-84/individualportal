@@ -1,14 +1,33 @@
 "use client";
 
 import { useMemo, useState, useTransition, useActionState } from "react";
+import { normalizeUrl } from "@/lib/private-item";
+import { PrivateToggle, sealForm } from "./PrivateToggle";
+import { usePrivateItems, useVault } from "./VaultProvider";
 import { createFavoriteAction, editFavoriteAction, deleteFavoriteAction, moveFavoriteAction, type FavoriteFormState } from "@/app/actions/favorites";
 
-interface FavoriteItem {
+interface StoredFavorite {
   id: string;
   title: string;
   url: string;
   folder: string;
   order: number;
+  privateData: string | null;
+}
+/** Text fields that live inside a Private favorite's ciphertext. */
+interface PrivateFavorite {
+  title: string;
+  url: string;
+  folder: string;
+}
+interface FavoriteItem extends StoredFavorite {
+  private: boolean;
+  locked: boolean; // Private and not decrypted yet: the text fields are placeholders
+}
+
+function readFavoriteFields(fd: FormData): Record<keyof PrivateFavorite, string> {
+  const text = (k: string) => String(fd.get(k) || "").trim();
+  return { title: text("title"), url: normalizeUrl(text("url")), folder: text("folder") };
 }
 
 interface DragState {
@@ -32,9 +51,10 @@ function hostOf(url: string): string {
 const initial: FavoriteFormState = {};
 
 function FavoriteForm({ favorite, defaultFolder, onDone }: { favorite?: FavoriteItem; defaultFolder?: string; onDone: () => void }) {
+  const vault = useVault();
   const action = favorite ? editFavoriteAction : createFavoriteAction;
   const [state, formAction, pending] = useActionState(async (_prev: FavoriteFormState, fd: FormData) => {
-    const res = await action(_prev, fd);
+    const res = await action(_prev, await sealForm(vault, "favorite", fd, readFavoriteFields, { wasPrivate: favorite?.private }));
     if (!res.error) onDone();
     return res;
   }, initial);
@@ -63,6 +83,7 @@ function FavoriteForm({ favorite, defaultFolder, onDone }: { favorite?: Favorite
         placeholder="폴더 (예: 업무 도구, 비워두면 미분류)"
         style={{ height: 27, padding: "0 8px", border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink)", fontSize: 12.5 }}
       />
+      <PrivateToggle defaultChecked={favorite?.private} />
       {state.error && <div style={{ fontSize: 11.5, color: "var(--err)" }}>{state.error}</div>}
       <div style={{ display: "flex", gap: 5 }}>
         <button type="submit" disabled={pending} style={{ flex: 1, height: 27, border: 0, borderRadius: 5, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
@@ -99,14 +120,18 @@ function FavoriteRow({
 }) {
   const [, startTransition] = useTransition();
   const [dragArmed, setDragArmed] = useState(false);
-  const open = () => window.open(favorite.url, "_blank", "noopener,noreferrer");
+  const vault = useVault();
+  const open = () => {
+    if (favorite.locked) void vault.requestUnlock();
+    else window.open(favorite.url, "_blank", "noopener,noreferrer");
+  };
   const canAcceptDrop = canWrite && dragged && dragged.id !== favorite.id;
   const showTopLine = canAcceptDrop && dropTarget?.id === favorite.id && dropTarget.pos === "before";
   const showBottomLine = canAcceptDrop && dropTarget?.id === favorite.id && dropTarget.pos === "after";
 
   return (
     <div
-      draggable={canWrite && dragEnabled && dragArmed}
+      draggable={canWrite && dragEnabled && dragArmed && !favorite.locked}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = "move";
         setDragged({ id: favorite.id, folder: favorite.folder });
@@ -141,7 +166,7 @@ function FavoriteRow({
         opacity: dragged?.id === favorite.id ? 0.4 : 1,
       }}
     >
-      {canWrite && dragEnabled && (
+      {canWrite && dragEnabled && !favorite.locked && (
         <span
           onMouseDown={() => setDragArmed(true)}
           onMouseUp={() => setDragArmed(false)}
@@ -158,7 +183,10 @@ function FavoriteRow({
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && open()}
         style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "baseline", gap: 7, cursor: "pointer", overflow: "hidden" }}
       >
-        <span style={{ fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{favorite.title}</span>
+        <span style={{ fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {favorite.private && !favorite.locked && "🔒 "}
+          {favorite.title}
+        </span>
         <span style={{ fontSize: 10.5, color: "var(--ink3)", fontFamily: "var(--font-mono), monospace", flex: "none", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {hostOf(favorite.url)}
         </span>
@@ -166,7 +194,7 @@ function FavoriteRow({
       {canWrite && (
         <div style={{ display: "flex", gap: 3, flex: "none" }} onClick={(e) => e.stopPropagation()}>
           <button
-            onClick={onEdit}
+            onClick={async () => (!favorite.locked || (await vault.requestUnlock())) && onEdit()}
             title="편집"
             style={{ width: 20, height: 20, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink2)", cursor: "pointer", fontSize: 10.5 }}
           >
@@ -185,7 +213,9 @@ function FavoriteRow({
   );
 }
 
-export function FavoritesClient({ favorites, canWrite }: { favorites: FavoriteItem[]; canWrite: boolean }) {
+export function FavoritesClient({ favorites: stored, canWrite }: { favorites: StoredFavorite[]; canWrite: boolean }) {
+  const vault = useVault();
+  const favorites: FavoriteItem[] = usePrivateItems<StoredFavorite, PrivateFavorite>("favorite", stored);
   const [query, setQuery] = useState("");
   const [showCreate, setShowCreate] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -211,7 +241,7 @@ export function FavoritesClient({ favorites, canWrite }: { favorites: FavoriteIt
   const grouped = useMemo(() => {
     const m = new Map<string, FavoriteItem[]>();
     for (const f of filtered) m.set(f.folder, [...(m.get(f.folder) || []), f]);
-    return m;
+    return new Map([...m].sort(([a], [b]) => a.localeCompare(b, "ko")));
   }, [filtered]);
 
   const toggleCollapse = (folder: string) => {
@@ -244,7 +274,12 @@ export function FavoritesClient({ favorites, canWrite }: { favorites: FavoriteIt
         afterOrder = next && next.id !== dragged.id ? next.order : null;
       }
     }
-    startTransition(() => moveFavoriteAction(dragged.id, folder, beforeOrder, afterOrder));
+    const item = favorites.find((f) => f.id === dragged.id);
+    startTransition(async () => {
+      if (!item?.private) return moveFavoriteAction(dragged.id, folder, beforeOrder, afterOrder);
+      const value: PrivateFavorite = { title: item.title, url: item.url, folder };
+      return moveFavoriteAction(dragged.id, "", beforeOrder, afterOrder, await vault.encrypt("favorite", value));
+    });
     setDragged(null);
     setDropTarget(null);
   };
@@ -318,7 +353,7 @@ export function FavoritesClient({ favorites, canWrite }: { favorites: FavoriteIt
               </div>
               {!isCollapsed &&
                 list.map((f) =>
-                  editingId === f.id ? (
+                  editingId === f.id && !f.locked ? (
                     <div key={f.id} style={{ padding: "2px 8px 6px 22px" }}>
                       <FavoriteForm favorite={f} onDone={() => setEditingId(null)} />
                     </div>

@@ -10,7 +10,7 @@ export function pathToPageKey(pathname: string): PageKey {
 }
 
 export function pageKeyToPath(key: PageKey): string {
-  if (key === "auditlog") return `/admin/${key}`;
+  if (key === "auditlog" || key === "users") return `/admin/${key}`;
   if (UTILITY_KEYS.has(key)) return `/utility/${key}`;
   return `/${key}`;
 }

@@ -7,11 +7,14 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// Single-user portal: no roles/permissions. Being logged in grants full access.
+// role "admin" = 비밀번호로 로그인하는 계정, 모든 페이지에 전체 권한. role "member" = admin이
+// 이메일을 미리 등록해 둔 Google 로그인 계정(passwordHash 없음), PagePermission에 있는 페이지만 접근.
 model User {
   id                 String                   @id @default(cuid())
   email              String                   @unique
-  passwordHash       String
+  passwordHash       String? // null = Google 로그인 전용
+  googleSub          String?                  @unique // 첫 Google 로그인 때 고정되는 계정 고유 ID
+  role               String                   @default("member") // "admin" | "member"
   name               String
   active             Boolean                  @default(true)
   lastLoginAt        DateTime?
@@ -27,7 +30,30 @@ model User {
   stickyNotes        StickyNote[]
   oauthCodes         OAuthAuthorizationCode[]
   oauthRefreshTokens OAuthRefreshToken[]
+  pagePermissions    PagePermission[]
+  vault              Vault?
   createdAt          DateTime                 @default(now())
+}
+
+// member 전용. 행이 없으면 접근 불가(기본 거부) -- 판정은 lib/permissions.ts.
+model PagePermission {
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  page   String // PageKey
+  level  Int // 1 = 읽기, 2 = 읽기/쓰기
+
+  @@id([userId, page])
+}
+
+// Private 항목용 데이터 키를 암호문구/복구 키로 각각 잠근 것. 서버는 풀 수 없다(lib/vault-crypto.ts).
+model Vault {
+  userId            String   @id
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  salt              String
+  iterations        Int
+  passphraseWrapped String
+  recoveryWrapped   String
+  createdAt         DateTime @default(now())
 }
 
 model Favorite {
@@ -38,6 +64,7 @@ model Favorite {
   order     Float    @default(0) // manual drag-and-drop order among siblings (same folder)
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id])
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -59,6 +86,7 @@ model Todo {
   parentId    String?
   parent      Todo?     @relation("TodoChildren", fields: [parentId], references: [id], onDelete: Cascade)
   children    Todo[]    @relation("TodoChildren")
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt   DateTime  @default(now())
 }
 
@@ -77,6 +105,7 @@ model StickyNote {
   collapsed Boolean  @default(false)
   ownerId   String
   owner     User     @relation(fields: [ownerId], references: [id])
+  privateData String? // 브라우저에서 암호화한 원문. 있으면 위 내용 칸은 자리표시자 (lib/private-item.ts)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }

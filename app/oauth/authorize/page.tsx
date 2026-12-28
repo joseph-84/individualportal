@@ -49,6 +49,10 @@ export default async function OAuthAuthorizePage({ searchParams }: { searchParam
     redirect(`/?next=${encodeURIComponent(`/oauth/authorize?${qs}`)}`);
   }
 
+  if (user.role !== "admin") {
+    return errorCard("관리자 계정이 필요합니다", "MCP 연동은 관리자만 사용할 수 있습니다. 포털에서 로그아웃한 뒤 관리자 계정으로 다시 연결하세요.");
+  }
+
   const finalResource = resource || `${externalOrigin(await headers())}/mcp`;
 
   return (
@@ -59,7 +63,7 @@ export default async function OAuthAuthorizePage({ searchParams }: { searchParam
           <strong>{user.name}</strong> ({user.email}) 계정으로 로그인되어 있습니다.
         </p>
         <p style={{ fontSize: 12.5, color: "var(--ink3)", margin: "0 0 20px" }}>
-          허용하면 이 앱이 할일·지식베이스·파일·자동화 등 포털의 모든 기능에 이 계정 권한으로 접근할 수 있습니다(단일 사용자 구조라 별도 권한 범위는 없습니다).
+          허용하면 이 앱이 할일·지식베이스·파일·자동화 등 포털의 모든 기능에 이 계정 권한으로 접근할 수 있습니다(별도 권한 범위 선택은 없습니다).
         </p>
         <form style={{ display: "flex", gap: 8 }}>
           <input type="hidden" name="client_id" value={client_id} />

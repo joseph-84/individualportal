@@ -8,6 +8,8 @@ const ACTION_LABEL: Record<string, string> = {
   "user.toggle": "사용자 활성/비활성",
   "user.update": "사용자 정보 수정",
   "user.reset_password": "비밀번호 초기화",
+  "user.delete": "사용자 등록 삭제",
+  "user.google_link": "Google 계정 첫 로그인",
   "script.register": "스크립트 등록",
   "script.update": "스크립트 일정 변경",
   "script.enable": "스크립트 활성화",
@@ -19,6 +21,8 @@ const ACTION_LABEL: Record<string, string> = {
   "file.delete": "파일 삭제",
   "file.rename": "파일 이름변경/이동",
   "file.copy": "파일 복사",
+  "vault.create": "Private 암호문구 설정",
+  "vault.change": "Private 암호문구 변경",
   "file.share_edit": "공유 링크로 외부 편집",
 };
 

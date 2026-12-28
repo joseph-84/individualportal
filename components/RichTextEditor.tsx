@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import TaskList from "@tiptap/extension-task-list";
@@ -26,9 +26,12 @@ const BTN_STYLE = (active: boolean): React.CSSProperties => ({
  * than React-state-controlled -- checking a task-item checkbox dispatches its transaction
  * from a raw DOM listener the NodeView adds itself (outside JSX/React's synthetic event
  * path), and going through this ref avoids depending on a state+re-render round trip to
- * land before the surrounding form submits. */
+ * land before the surrounding form submits. For a hidden input React writes `defaultValue`
+ * straight back into the value on every re-render of this component, so the latest HTML is
+ * kept in a ref and restored after each render; otherwise a parent re-render drops the text. */
 export function RichTextEditor({ name, defaultValue }: { name: string; defaultValue?: string }) {
   const hiddenInputRef = useRef<HTMLInputElement>(null);
+  const htmlRef = useRef(defaultValue || "");
 
   const editor = useEditor({
     extensions: [
@@ -42,8 +45,13 @@ export function RichTextEditor({ name, defaultValue }: { name: string; defaultVa
       attributes: { class: "wiki-content rich-text-content rich-text-editable" },
     },
     onUpdate: ({ editor }) => {
-      if (hiddenInputRef.current) hiddenInputRef.current.value = editor.getHTML();
+      htmlRef.current = editor.getHTML();
+      if (hiddenInputRef.current) hiddenInputRef.current.value = htmlRef.current;
     },
+  });
+
+  useLayoutEffect(() => {
+    if (hiddenInputRef.current) hiddenInputRef.current.value = htmlRef.current;
   });
 
   if (!editor) {

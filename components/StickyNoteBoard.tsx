@@ -10,11 +10,14 @@ import {
   resizeStickyNoteAction,
   setStickyNoteCollapsedAction,
   deleteStickyNoteAction,
+  saveStickyNotePrivateAction,
+  makeStickyNotePublicAction,
 } from "@/app/actions/sticky-notes";
+import { useHtmlRenderer, usePrivateItems, useVault } from "./VaultProvider";
 import { RichDocEditor } from "./RichDocEditor";
 import { MEMO_SLASH_ITEMS } from "./tiptap/items";
 
-interface NoteItem {
+interface StoredNote {
   id: string;
   title: string;
   content: string;
@@ -25,6 +28,15 @@ interface NoteItem {
   width: number;
   height: number;
   collapsed: boolean;
+  privateData: string | null;
+}
+interface PrivateNote {
+  title: string;
+  content: string;
+}
+interface NoteItem extends StoredNote {
+  private: boolean;
+  locked: boolean; // Private and not decrypted yet: title/content are placeholders
 }
 
 const MIN_WIDTH = 120;
@@ -58,8 +70,9 @@ function NoteCard({
   front,
   onDragStart,
   onMove,
-  onSaveContent,
-  onSaveTitle,
+  onSave,
+  onSetPrivate,
+  onUnlock,
   onSetColor,
   onResize,
   onToggleCollapse,
@@ -70,8 +83,9 @@ function NoteCard({
   front: boolean;
   onDragStart: (id: string) => void;
   onMove: (id: string, x: number, y: number) => void;
-  onSaveContent: (id: string, content: string) => void;
-  onSaveTitle: (id: string, title: string) => void;
+  onSave: (note: NoteItem, changed: Partial<PrivateNote>, current: PrivateNote) => void;
+  onSetPrivate: (note: NoteItem, next: boolean, current: PrivateNote) => void;
+  onUnlock: () => void;
   onSetColor: (id: string, color: string) => void;
   onResize: (id: string, width: number, height: number) => void;
   onToggleCollapse: (id: string, collapsed: boolean) => void;
@@ -92,6 +106,11 @@ function NoteCard({
   useEffect(() => setDims({ width: note.width, height: note.height }), [note.width, note.height]);
   useEffect(() => setText(note.content), [note.content]);
   useEffect(() => setTitle(note.title), [note.title]);
+
+  const canEdit = canWrite && !note.locked;
+  // Private content was never sanitized by the server.
+  const renderer = useHtmlRenderer(note.private && !note.locked);
+  const contentHtml = note.private ? (renderer ? renderer.renderSanitizedHtml(text) : "") : text;
 
   const palette = PALETTE[note.color] ?? PALETTE.yellow;
   const rotate = rotationFor(note.id);
@@ -125,6 +144,8 @@ function NoteCard({
       // to this element too, which is why editing can't be triggered by a separate onClick on
       // the inner content div.
       onMove(note.id, pos.x, pos.y);
+    } else if (note.locked) {
+      onUnlock();
     } else if (canWrite && !editing) {
       setEditing(true);
     }
@@ -184,10 +205,10 @@ function NoteCard({
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onBlur={() => {
-          if (title !== note.title) onSaveTitle(note.id, title);
+          if (canEdit && title !== note.title) onSave(note, { title }, { title, content: text });
         }}
         placeholder="제목 없음"
-        disabled={!canWrite}
+        disabled={!canEdit}
         style={{
           border: 0,
           background: "transparent",
@@ -198,7 +219,7 @@ function NoteCard({
           padding: 0,
           width: "100%",
           flex: "none",
-          cursor: canWrite ? "text" : "default",
+          cursor: canEdit ? "text" : "default",
         }}
       />
       <div style={{ display: "flex", alignItems: "center", gap: 4, flex: "none" }}>
@@ -222,9 +243,21 @@ function NoteCard({
           ))}
         {canWrite && (
           <button
+            onClick={() => (note.locked ? onUnlock() : onSetPrivate(note, !note.private, { title, content: text }))}
+            role="checkbox"
+            aria-checked={note.private}
+            aria-label="Private"
+            title={note.private ? "Private: 서버 관리자도 볼 수 없습니다. 눌러서 일반 메모로 바꾸기" : "Private로 바꾸기: 이 브라우저에서 암호화해 서버 관리자도 볼 수 없게 합니다"}
+            style={{ marginLeft: "auto", border: 0, background: "transparent", color: palette.ink, opacity: note.private ? 1 : 0.45, cursor: "pointer", fontSize: 11, padding: 0, lineHeight: 1 }}
+          >
+            {note.private ? "🔒" : "🔓"}
+          </button>
+        )}
+        {canWrite && (
+          <button
             onClick={() => onToggleCollapse(note.id, !note.collapsed)}
             title={note.collapsed ? "펼치기" : "접기"}
-            style={{ marginLeft: "auto", border: 0, background: "transparent", color: palette.ink, opacity: 0.55, cursor: "pointer", fontSize: 11, padding: 0, lineHeight: 1 }}
+            style={{ border: 0, background: "transparent", color: palette.ink, opacity: 0.55, cursor: "pointer", fontSize: 11, padding: 0, lineHeight: 1 }}
           >
             {note.collapsed ? "▸" : "▾"}
           </button>
@@ -241,7 +274,7 @@ function NoteCard({
       </div>
       {!note.collapsed && (
         <>
-        {editing ? (
+        {editing && !note.locked ? (
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", color: palette.ink, userSelect: "text" }} onPointerDown={(e) => e.stopPropagation()}>
           <RichDocEditor
             format="html"
@@ -249,7 +282,7 @@ function NoteCard({
             onChange={setText}
             onBlur={(html) => {
               setEditing(false);
-              if (html !== note.content) onSaveContent(note.id, html);
+              if (html !== note.content) onSave(note, { content: html }, { title, content: html });
             }}
             slashItems={MEMO_SLASH_ITEMS}
             compact
@@ -270,7 +303,7 @@ function NoteCard({
             color: palette.ink,
             overflow: "auto",
           }}
-          dangerouslySetInnerHTML={{ __html: text || "클릭해서 메모 작성..." }}
+          dangerouslySetInnerHTML={{ __html: note.locked ? "클릭해서 잠금 해제" : contentHtml || "클릭해서 메모 작성..." }}
         />
         )}
         {canWrite && (
@@ -302,14 +335,28 @@ function NoteCard({
   );
 }
 
-export function StickyNoteBoard({ canWrite, notes }: { canWrite: boolean; notes: NoteItem[] }) {
+export function StickyNoteBoard({ canWrite, notes: stored }: { canWrite: boolean; notes: StoredNote[] }) {
+  const vault = useVault();
+  const notes: NoteItem[] = usePrivateItems<StoredNote, PrivateNote>("note", stored);
   const [, startTransition] = useTransition();
   const [frontId, setFrontId] = useState<string | null>(null);
 
   const add = () => startTransition(() => void createStickyNoteAction());
   const move = (id: string, x: number, y: number) => startTransition(() => void moveStickyNoteAction(id, x, y));
-  const saveContent = (id: string, content: string) => startTransition(() => void updateStickyNoteContentAction(id, content));
-  const saveTitle = (id: string, title: string) => startTransition(() => void updateStickyNoteTitleAction(id, title));
+  const save = (note: NoteItem, changed: Partial<PrivateNote>, current: PrivateNote) =>
+    startTransition(async () => {
+      // Title and content share one ciphertext, so a Private note always saves both.
+      if (note.private) await saveStickyNotePrivateAction(note.id, await vault.encrypt("note", current));
+      else if (changed.title !== undefined) await updateStickyNoteTitleAction(note.id, changed.title);
+      else if (changed.content !== undefined) await updateStickyNoteContentAction(note.id, changed.content);
+    });
+  const setPrivate = async (note: NoteItem, next: boolean, current: PrivateNote) => {
+    if (next ? !(await vault.requestUnlock()) : !confirm("일반 메모로 바꿀까요? 서버 관리자가 볼 수 있게 됩니다.")) return;
+    startTransition(async () => {
+      if (next) await saveStickyNotePrivateAction(note.id, await vault.encrypt("note", current));
+      else await makeStickyNotePublicAction(note.id, current.title, current.content);
+    });
+  };
   const setColor = (id: string, color: string) => startTransition(() => void setStickyNoteColorAction(id, color));
   const resize = (id: string, width: number, height: number) => startTransition(() => void resizeStickyNoteAction(id, width, height));
   const toggleCollapse = (id: string, collapsed: boolean) => startTransition(() => void setStickyNoteCollapsedAction(id, collapsed));
@@ -363,8 +410,9 @@ export function StickyNoteBoard({ canWrite, notes }: { canWrite: boolean; notes:
             front={frontId === n.id}
             onDragStart={setFrontId}
             onMove={move}
-            onSaveContent={saveContent}
-            onSaveTitle={saveTitle}
+            onSave={save}
+            onSetPrivate={setPrivate}
+            onUnlock={() => void vault.requestUnlock()}
             onSetColor={setColor}
             onResize={resize}
             onToggleCollapse={toggleCollapse}

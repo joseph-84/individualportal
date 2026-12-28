@@ -8,12 +8,16 @@ import {
   reorderTodoAction,
   moveTodoAction,
   toggleDescriptionCheckboxAction,
+  updateTodoPrivateDataAction,
   type EditTodoState,
 } from "@/app/actions/todos";
+import { isEmptyRichText, toggleTaskItemChecked } from "@/lib/rich-text";
+import { PrivateToggle, sealForm } from "./PrivateToggle";
+import { useHtmlRenderer, usePrivateItems, useVault } from "./VaultProvider";
 import { TodoStatusToggle } from "./TodoStatusToggle";
 import { RichTextEditor } from "./RichTextEditor";
 
-interface TodoItem {
+interface StoredTodo {
   id: string;
   title: string;
   description: string | null;
@@ -26,7 +30,28 @@ interface TodoItem {
   order: number;
   parentId: string | null;
   dueAt: string | null;
+  privateData: string | null;
 }
+/** Text fields that live inside a Private todo's ciphertext. */
+interface PrivateTodo {
+  title: string;
+  description: string | null;
+  project: string | null;
+  tag: string;
+  repeat: string | null;
+}
+interface TodoItem extends StoredTodo {
+  private: boolean;
+  locked: boolean; // Private and not decrypted yet: the text fields are placeholders
+}
+
+function readTodoFields(fd: FormData): Record<keyof PrivateTodo, string | null> {
+  const text = (k: string) => String(fd.get(k) || "").trim() || null;
+  const description = String(fd.get("description") || "");
+  return { title: text("title"), description: isEmptyRichText(description) ? null : description, project: text("project"), tag: text("tag") || "업무", repeat: text("repeat") };
+}
+
+const displayTitle = (t: TodoItem) => (t.private && !t.locked ? `🔒 ${t.title}` : t.title);
 
 const HIDE_COMPLETED_AFTER_MS = 14 * 24 * 60 * 60 * 1000; // 2 weeks
 
@@ -101,8 +126,9 @@ function StatusSelect({ defaultValue }: { defaultValue: string }) {
 const initialEdit: EditTodoState = {};
 
 function EditTodoForm({ todo, onDone }: { todo: TodoItem; onDone: () => void }) {
+  const vault = useVault();
   const [state, formAction, pending] = useActionState(async (_prev: EditTodoState, fd: FormData) => {
-    const res = await editTodoAction(_prev, fd);
+    const res = await editTodoAction(_prev, await sealForm(vault, "todo", fd, readTodoFields, { wasPrivate: todo.private }));
     if (!res.error) onDone();
     return res;
   }, initialEdit);
@@ -124,6 +150,7 @@ function EditTodoForm({ todo, onDone }: { todo: TodoItem; onDone: () => void }) 
         </select>
         <StatusSelect defaultValue={todo.status} />
       </div>
+      <PrivateToggle defaultChecked={todo.private} />
       {state.error && <div style={{ fontSize: 12, color: "var(--err)" }}>{state.error}</div>}
       <div style={{ display: "flex", gap: 6 }}>
         <button type="submit" disabled={pending} style={{ height: 30, padding: "0 14px", border: 0, borderRadius: 6, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
@@ -146,14 +173,20 @@ interface DragState {
  * if the click landed on a task-item checkbox, figures out its index among all checkboxes in
  * this description and persists the toggle. The browser's own native checkbox behavior handles
  * the immediate visual flip; the server action + revalidatePath reconciles it afterward. */
-function handleDescriptionClick(e: React.MouseEvent<HTMLDivElement>, todoId: string, canWrite: boolean, startTransition: (cb: () => void) => void) {
+function handleDescriptionClick(e: React.MouseEvent<HTMLDivElement>, todo: TodoItem, canWrite: boolean, vault: ReturnType<typeof useVault>, startTransition: (cb: () => void | Promise<void>) => void) {
   if (!canWrite) return;
   const target = e.target as HTMLElement;
   if (target.tagName !== "INPUT" || (target as HTMLInputElement).type !== "checkbox") return;
   const checkboxes = Array.from(e.currentTarget.querySelectorAll('input[type="checkbox"]'));
   const idx = checkboxes.indexOf(target as HTMLInputElement);
   if (idx === -1) return;
-  startTransition(() => toggleDescriptionCheckboxAction(todoId, idx));
+  if (todo.private) {
+    const { title, description, project, tag, repeat } = todo;
+    const value: PrivateTodo = { title, description: toggleTaskItemChecked(description || "", idx), project, tag, repeat };
+    startTransition(async () => updateTodoPrivateDataAction(todo.id, await vault.encrypt("todo", value)));
+    return;
+  }
+  startTransition(() => toggleDescriptionCheckboxAction(todo.id, idx));
 }
 
 function TodoRow({
@@ -190,6 +223,11 @@ function TodoRow({
   const [collapsed, setCollapsed] = useState(false);
   const [dragArmed, setDragArmed] = useState(false);
   const [, startTransition] = useTransition();
+  const vault = useVault();
+  // Editing (or adding under) a locked item needs its real content first.
+  const whenUnlocked = async (fn: () => void) => {
+    if (!todo.locked || (await vault.requestUnlock())) fn();
+  };
   const [tagBg, tagFg] = CHIP[todo.tag] || CHIP.개인;
   const done = todo.status === "done";
   const editing = editingId === todo.id;
@@ -258,12 +296,12 @@ function TodoRow({
           <TodoStatusToggle id={todo.id} status={todo.status} canWrite={canWrite} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, color: done ? "var(--ink3)" : "var(--ink)", textDecoration: done ? "line-through" : "none" }}>{todo.title}</div>
+          <div style={{ fontSize: 13, color: done ? "var(--ink3)" : "var(--ink)", textDecoration: done ? "line-through" : "none" }}>{displayTitle(todo)}</div>
           {todo.descriptionHtml && (
             <div
               className="wiki-content rich-text-content"
               style={{ fontSize: 11.5, color: "var(--ink3)", marginTop: 2 }}
-              onClick={(e) => handleDescriptionClick(e, todo.id, canWrite, startTransition)}
+              onClick={(e) => handleDescriptionClick(e, todo, canWrite, vault, startTransition)}
               dangerouslySetInnerHTML={{ __html: todo.descriptionHtml }}
             />
           )}
@@ -286,14 +324,14 @@ function TodoRow({
         <span style={{ fontSize: 10.5, fontWeight: 500, padding: "2px 8px", borderRadius: 999, background: tagBg, color: tagFg, flex: "none" }}>{todo.tag}</span>
         {canWrite && (
           <div style={{ display: "flex", gap: 4, flex: "none" }}>
-            <button onClick={() => setAddingParentId(adding ? null : todo.id)} title="하위 할일 추가" style={{ width: 22, height: 22, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink2)", cursor: "pointer", fontSize: 12 }}>
+            <button onClick={() => whenUnlocked(() => setAddingParentId(adding ? null : todo.id))} title="하위 할일 추가" style={{ width: 22, height: 22, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink2)", cursor: "pointer", fontSize: 12 }}>
               +
             </button>
-            <button onClick={() => setEditingId(editing ? null : todo.id)} title="편집" style={{ width: 22, height: 22, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink2)", cursor: "pointer", fontSize: 11 }}>
+            <button onClick={() => whenUnlocked(() => setEditingId(editing ? null : todo.id))} title="편집" style={{ width: 22, height: 22, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink2)", cursor: "pointer", fontSize: 11 }}>
               ✎
             </button>
             <button
-              onClick={() => confirm(`"${todo.title}"을(를) 삭제할까요?${children.length ? " 하위 할일도 함께 삭제됩니다." : ""}`) && startTransition(() => deleteTodoAction(todo.id))}
+              onClick={() => confirm(`"${displayTitle(todo)}"을(를) 삭제할까요?${children.length ? " 하위 할일도 함께 삭제됩니다." : ""}`) && startTransition(() => deleteTodoAction(todo.id))}
               title="삭제"
               style={{ width: 22, height: 22, border: "1px solid var(--line)", borderRadius: 5, background: "var(--panel)", color: "var(--ink3)", cursor: "pointer", fontSize: 11 }}
             >
@@ -303,7 +341,7 @@ function TodoRow({
         )}
       </div>
 
-      {editing && (
+      {editing && !todo.locked && (
         <div style={{ paddingLeft: 15 + depth * 22, paddingRight: 15 }}>
           <EditTodoForm todo={todo} onDone={() => setEditingId(null)} />
         </div>
@@ -313,7 +351,8 @@ function TodoRow({
         <div style={{ paddingLeft: 15 + (depth + 1) * 22, paddingRight: 15 }}>
           <form
             action={(fd) => {
-              startTransition(() => createTodoAction(fd));
+              // A child of a Private todo is Private too, so its title can't leak the topic.
+              startTransition(async () => createTodoAction(await sealForm(vault, "todo", fd, readTodoFields, { forcePrivate: todo.private })));
               setAddingParentId(null);
             }}
             style={{ display: "flex", gap: 6, padding: 10, background: "var(--panel2)", border: "1px solid var(--line)", borderRadius: 8, marginBottom: 6, flexWrap: "wrap" }}
@@ -391,6 +430,10 @@ function KanbanCard({
   onDropOnCard: (targetId: string, status: string, pos: "before" | "after") => void;
 }) {
   const [, startTransition] = useTransition();
+  const vault = useVault();
+  const whenUnlocked = async (fn: () => void) => {
+    if (!todo.locked || (await vault.requestUnlock())) fn();
+  };
   const [dragArmed, setDragArmed] = useState(false);
   const [tagBg, tagFg] = CHIP[todo.tag] || CHIP.개인;
   const children = byParent.get(todo.id) || [];
@@ -400,7 +443,7 @@ function KanbanCard({
   const isTop = canAcceptDrop && dropTarget?.id === todo.id && dropTarget.pos === "before";
   const isBottom = canAcceptDrop && dropTarget?.id === todo.id && dropTarget.pos === "after";
 
-  if (editingId === todo.id) {
+  if (editingId === todo.id && !todo.locked) {
     return <EditTodoForm todo={todo} onDone={() => setEditingId(null)} />;
   }
 
@@ -451,19 +494,19 @@ function KanbanCard({
           </span>
         )}
         <div style={{ fontSize: 12.5, flex: 1, minWidth: 0, color: todo.status === "done" ? "var(--ink3)" : "var(--ink)", textDecoration: todo.status === "done" ? "line-through" : "none" }}>
-          {todo.title}
+          {displayTitle(todo)}
         </div>
         {canWrite && (
           <div style={{ display: "flex", gap: 3, flex: "none" }}>
-            <button onClick={() => setAddingParentId(adding ? null : todo.id)} title="하위 할일 추가" style={{ width: 19, height: 19, border: 0, background: "transparent", color: "var(--ink3)", cursor: "pointer", fontSize: 12 }}>
+            <button onClick={() => whenUnlocked(() => setAddingParentId(adding ? null : todo.id))} title="하위 할일 추가" style={{ width: 19, height: 19, border: 0, background: "transparent", color: "var(--ink3)", cursor: "pointer", fontSize: 12 }}>
               +
             </button>
-            <button onClick={() => setEditingId(todo.id)} title="편집" style={{ width: 19, height: 19, border: 0, background: "transparent", color: "var(--ink3)", cursor: "pointer", fontSize: 10.5 }}>
+            <button onClick={() => whenUnlocked(() => setEditingId(todo.id))} title="편집" style={{ width: 19, height: 19, border: 0, background: "transparent", color: "var(--ink3)", cursor: "pointer", fontSize: 10.5 }}>
               ✎
             </button>
             <button
               onClick={() =>
-                confirm(`"${todo.title}"을(를) 삭제할까요?${children.length ? " 하위 할일도 함께 삭제됩니다." : ""}`) && startTransition(() => deleteTodoAction(todo.id))
+                confirm(`"${displayTitle(todo)}"을(를) 삭제할까요?${children.length ? " 하위 할일도 함께 삭제됩니다." : ""}`) && startTransition(() => deleteTodoAction(todo.id))
               }
               title="삭제"
               style={{ width: 19, height: 19, border: 0, background: "transparent", color: "var(--ink3)", cursor: "pointer", fontSize: 10.5 }}
@@ -476,7 +519,7 @@ function KanbanCard({
       {todo.descriptionHtml && (
         <div
           className="wiki-content rich-text-content"
-          onClick={(e) => handleDescriptionClick(e, todo.id, canWrite, startTransition)}
+          onClick={(e) => handleDescriptionClick(e, todo, canWrite, vault, startTransition)}
           style={{
             fontSize: 11,
             color: "var(--ink3)",
@@ -501,7 +544,7 @@ function KanbanCard({
       {adding && (
         <form
           action={(fd) => {
-            startTransition(() => createTodoAction(fd));
+            startTransition(async () => createTodoAction(await sealForm(vault, "todo", fd, readTodoFields, { forcePrivate: todo.private })));
             setAddingParentId(null);
           }}
           onClick={(e) => e.stopPropagation()}
@@ -548,7 +591,7 @@ function KanbanCard({
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {c.title}
+                  {displayTitle(c)}
                 </span>
               </div>
             ))}
@@ -645,7 +688,14 @@ interface GoogleCalendarEvent {
   htmlLink: string;
 }
 
-export function TodosClient({ todos, canWrite, googleEvents = [] }: { todos: TodoItem[]; canWrite: boolean; googleEvents?: GoogleCalendarEvent[] }) {
+export function TodosClient({ todos: stored, canWrite, googleEvents = [] }: { todos: StoredTodo[]; canWrite: boolean; googleEvents?: GoogleCalendarEvent[] }) {
+  const vault = useVault();
+  const decrypted = usePrivateItems<StoredTodo, PrivateTodo>("todo", stored);
+  const renderer = useHtmlRenderer(decrypted.some((t) => t.private && !t.locked && !!t.description));
+  const todos = useMemo<TodoItem[]>(
+    () => decrypted.map((t) => (t.private && t.description && renderer ? { ...t, descriptionHtml: renderer.renderSanitizedHtml(t.description) } : t)),
+    [decrypted, renderer]
+  );
   const [view, setViewState] = useState<TodoView>("list");
   const setView = (v: TodoView) => {
     setViewState(v);
@@ -902,7 +952,7 @@ export function TodosClient({ todos, canWrite, googleEvents = [] }: { todos: Tod
       {showForm && canWrite && (
         <form
           action={(fd) => {
-            startTransition(() => createTodoAction(fd));
+            startTransition(async () => createTodoAction(await sealForm(vault, "todo", fd, readTodoFields)));
             setShowForm(false);
           }}
           style={{ display: "flex", gap: 8, marginBottom: 12, background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: 12, flexWrap: "wrap" }}
@@ -926,6 +976,9 @@ export function TodosClient({ todos, canWrite, googleEvents = [] }: { todos: Tod
           </select>
           <div style={{ flex: "1 1 100%" }}>
             <RichTextEditor name="description" />
+          </div>
+          <div style={{ flex: "1 1 100%" }}>
+            <PrivateToggle />
           </div>
           <button type="submit" style={{ height: 32, padding: "0 14px", border: 0, borderRadius: 6, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
             추가
@@ -1015,7 +1068,7 @@ export function TodosClient({ todos, canWrite, googleEvents = [] }: { todos: Tod
                   const [bg, fg] = CHIP[e.tag] || CHIP.개인;
                   return (
                     <div key={e.id} style={{ padding: "2px 5px", marginBottom: 3, borderRadius: 4, background: bg, color: fg, fontSize: 10.5, overflow: "hidden", whiteSpace: "nowrap" }}>
-                      {e.title}
+                      {displayTitle(e)}
                     </div>
                   );
                 })}

@@ -15,6 +15,7 @@ async function main() {
       email: adminEmail,
       passwordHash,
       name: "관리자",
+      role: "admin",
     },
   });
 

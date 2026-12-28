@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { prisma } from "./prisma";
-import type { CurrentUser } from "./session";
+import { toCurrentUser, type CurrentUser } from "./session";
 
 export function hashApiToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
@@ -14,7 +14,7 @@ export function generateApiToken(): { token: string; prefix: string } {
 }
 
 /** Resolves an `Authorization: Bearer <token>` header to the owning user, exactly like
- * a cookie session. Single-user portal: no roles/permissions to resolve. */
+ * a cookie session. Admin only: MCP tools don't check page permissions. */
 export async function verifyApiToken(authHeader: string | null): Promise<CurrentUser | null> {
   if (!authHeader?.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7).trim();
@@ -25,9 +25,9 @@ export async function verifyApiToken(authHeader: string | null): Promise<Current
   if (!apiToken || apiToken.revoked) return null;
 
   const user = await prisma.user.findUnique({ where: { id: apiToken.userId } });
-  if (!user || !user.active) return null;
+  if (!user || !user.active || user.role !== "admin") return null;
 
   prisma.apiToken.update({ where: { id: apiToken.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
 
-  return { id: user.id, email: user.email, name: user.name, active: user.active };
+  return toCurrentUser(user);
 }

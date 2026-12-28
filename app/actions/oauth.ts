@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guard";
+import { requireAdmin, requireUser } from "@/lib/guard";
 import { authCodeExpiresAt } from "@/lib/oauth";
 import { writeAudit } from "@/lib/audit";
 
@@ -28,7 +28,7 @@ async function validatedClient(clientId: string, redirectUri: string) {
 }
 
 export async function approveAuthorizationAction(formData: FormData) {
-  const user = await requireUser();
+  const user = await requireAdmin();
   const { clientId, redirectUri, codeChallenge, state, resource } = readFields(formData);
   await validatedClient(clientId, redirectUri);
 

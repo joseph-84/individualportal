@@ -1,12 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { requireUser } from "@/lib/guard";
+import { pageAccess } from "@/lib/guard";
 import { exchangeGoogleCode } from "@/lib/google-calendar";
 import { writeAudit } from "@/lib/audit";
 import { externalOrigin } from "@/lib/origin";
 import { GOOGLE_OAUTH_STATE_COOKIE } from "../start/route";
 
 export async function GET(req: NextRequest) {
-  const user = await requireUser();
+  const { user } = await pageAccess("settings");
   const origin = externalOrigin(req.headers);
 
   const code = req.nextUrl.searchParams.get("code");

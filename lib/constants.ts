@@ -9,6 +9,7 @@ export const PAGES: PageDef[] = [
   { key: "automation", label: "자동화 스크립트", icon: "auto" },
   { key: "editor", label: "코드 에디터", icon: "code" },
   { key: "auditlog", label: "감사 로그", icon: "log" },
+  { key: "users", label: "사용자 관리", icon: "users" },
 ];
 
 // Utility 하위 메뉴 -- 공유 상태 없는 1회성 도구들(텍스트 비교 등). 새 유틸리티를
@@ -25,6 +26,8 @@ export const TITLES: Record<string, [string, string]> = {
   editor: ["코드 에디터", "스크립트 코드 편집"],
   auditlog: ["감사 로그", "계정·스크립트·파일 변경 이력"],
   settings: ["설정", "외부 서비스 연동"],
+  users: ["사용자 관리", "Google 로그인 사용자와 페이지 권한"],
+  account: ["내 계정", "로그인 정보와 세션"],
   textdiff: ["Text Diff", "두 텍스트를 줄 단위로 비교"],
 };
 
@@ -37,5 +40,6 @@ export const ICONS: Record<string, string> = {
   auto: "M11 2.5L4.5 11.5H9L8.5 17.5L15.5 8.5H10.6z",
   code: "M7 5.5L3 10l4 4.5M13 5.5L17 10l-4 4.5M11.5 3.5l-3 13",
   log: "M4 3h9l3 3v11a1 1 0 01-1 1H4a1 1 0 01-1-1V4a1 1 0 011-1zM12.5 3v3.5H16M6.5 10.5h7M6.5 13.5h7M6.5 7.5h3",
+  users: "M7.5 10a3 3 0 100-6 3 3 0 000 6zM2.5 16.5c0-3 2.2-4.5 5-4.5s5 1.5 5 4.5M13 4.3a3 3 0 010 5.4M14.5 12.3c1.9.5 3 1.9 3 4.2",
   diff: "M3 4h6v12H3zM11 4h6v12h-6zM5 7h2M5 10h2M5 13h1M13 7h2M13 10h1M13 13h2",
 };

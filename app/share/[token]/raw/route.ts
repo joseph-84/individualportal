@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import path from "node:path";
+import { writeUserFile } from "@/lib/private-files";
+import { parsePrivateDoc } from "@/lib/private-item";
 import { prisma } from "@/lib/prisma";
-import { readFileBuffer, writeFile, previewKind, UnsafePathError } from "@/lib/files";
+import { readFileBuffer, previewKind, UnsafePathError } from "@/lib/files";
 import { renderNote, renderShareDocument } from "@/lib/markdown";
 import { shareAccessCookieName, verifyShareAccessToken } from "@/lib/share-otp-auth";
 import { isShareLinkUsable, maskEmail } from "@/lib/share";
@@ -43,6 +45,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ toke
 
   try {
     const buf = await readFileBuffer(link.relPath);
+    if (parsePrivateDoc(buf.toString("utf-8"))) return new NextResponse("비공개 문서는 공유할 수 없습니다.", { status: 403 });
     prisma.shareLink.update({ where: { id: link.id }, data: { lastAccessedAt: new Date() } }).catch(() => {});
 
     const ext = path.extname(link.relPath).replace(".", "").toUpperCase();
@@ -108,7 +111,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
   }
 
   try {
-    await writeFile(link.relPath, Buffer.from(content, "utf-8"));
+    await writeUserFile(link.relPath, Buffer.from(content, "utf-8"));
   } catch (e) {
     if (e instanceof UnsafePathError) return new NextResponse("잘못된 경로입니다.", { status: 400 });
     return new NextResponse("저장할 수 없습니다.", { status: 500 });
