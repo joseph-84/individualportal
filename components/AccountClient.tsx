@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition, useActionState } from "react";
-import { changeOwnPasswordAction, logoutAllSessionsAction, type ChangePasswordState } from "@/app/actions/auth";
+import { changeOwnPasswordAction, linkGoogleAction, logoutAllSessionsAction, unlinkGoogleAction, type ChangePasswordState } from "@/app/actions/auth";
 import { clearDeviceKeys } from "@/lib/vault-crypto";
 import { useVault } from "./VaultProvider";
 import { listApiTokensAction, createApiTokenAction, revokeApiTokenAction, type CreateTokenState } from "@/app/actions/tokens";
@@ -53,6 +53,46 @@ function PasswordSection() {
           {pending ? "변경 중..." : "비밀번호 변경"}
         </button>
       </form>
+    </section>
+  );
+}
+
+const GOOGLE_RESULTS: Record<string, { text: string; ok?: boolean }> = {
+  linked: { text: "Google 계정을 연결했습니다. 이제 로그인 화면에서 Google로 로그인할 수 있습니다.", ok: true },
+  in_use: { text: "이미 다른 포털 사용자에게 연결된 Google 계정입니다." },
+  failed: { text: "Google 계정을 연결하지 못했습니다. 다시 시도하세요." },
+};
+
+function GoogleLoginSection({ linked, result }: { linked: boolean; result?: string }) {
+  const [state, formAction, pending] = useActionState(linkGoogleAction, {});
+  const [unlinking, startUnlink] = useTransition();
+  const message = result && Object.hasOwn(GOOGLE_RESULTS, result) ? GOOGLE_RESULTS[result] : null;
+  return (
+    <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 18px" }}>
+      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Google 로그인</div>
+      <div style={{ fontSize: 12, color: "var(--ink3)", marginBottom: 10 }}>
+        {linked ? "Google 계정이 연결되어 있습니다. 비밀번호로도 계속 로그인할 수 있습니다." : "Google 계정을 연결하면 그 계정으로 이 관리자 계정에 로그인할 수 있습니다. 확인을 위해 현재 비밀번호를 입력하세요."}
+      </div>
+      {message && (message.ok ? linked : true) && <div role="status" style={{ fontSize: 12, color: message.ok ? "var(--ok)" : "var(--err)", marginBottom: 10 }}>{message.text}</div>}
+      {linked ? (
+        <button
+          onClick={() => {
+            if (confirm("Google 계정 연결을 해제할까요? 이후에는 비밀번호로만 로그인할 수 있습니다.")) startUnlink(() => unlinkGoogleAction());
+          }}
+          disabled={unlinking}
+          style={{ height: 32, padding: "0 14px", border: "1px solid var(--line)", borderRadius: 7, background: "var(--panel2)", color: "var(--ink2)", fontSize: 12.5, cursor: "pointer" }}
+        >
+          Google 연결 해제
+        </button>
+      ) : (
+        <form action={formAction} style={{ display: "flex", gap: 8 }}>
+          <input type="password" name="password" required autoComplete="current-password" placeholder="현재 비밀번호" aria-label="현재 비밀번호" style={{ flex: 1, minWidth: 0, height: 32, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 7, background: "var(--panel2)", color: "var(--ink)", fontSize: 12.5 }} />
+          <button type="submit" disabled={pending} style={{ height: 32, padding: "0 14px", border: 0, borderRadius: 7, background: "var(--accent)", color: "var(--on-accent)", fontSize: 12.5, fontWeight: 600, cursor: pending ? "default" : "pointer" }}>
+            Google 계정 연결
+          </button>
+        </form>
+      )}
+      {state.error && <div role="alert" style={{ marginTop: 8, fontSize: 12, color: "var(--err)" }}>{state.error}</div>}
     </section>
   );
 }
@@ -223,7 +263,7 @@ function ExtensionDownloadSection() {
   );
 }
 
-export function AccountClient({ name, email, isAdmin, mcpUrl }: { name: string; email: string; isAdmin: boolean; mcpUrl: string }) {
+export function AccountClient({ name, email, isAdmin, mcpUrl, googleLinked, googleResult }: { name: string; email: string; isAdmin: boolean; mcpUrl: string; googleLinked: boolean; googleResult?: string }) {
   return (
     <div style={{ display: "grid", gap: 12, maxWidth: 560 }}>
       <section style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 18px" }}>
@@ -235,6 +275,7 @@ export function AccountClient({ name, email, isAdmin, mcpUrl }: { name: string; 
         </div>
       </section>
 
+      {isAdmin && <GoogleLoginSection linked={googleLinked} result={googleResult} />}
       {isAdmin && <PasswordSection />}
       <SessionSection />
       <VaultSection />

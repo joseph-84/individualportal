@@ -7,7 +7,7 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// role "admin" = 비밀번호로 로그인하는 계정, 모든 페이지에 전체 권한. role "member" = admin이
+// role "admin" = 비밀번호로 로그인하는 계정(원하면 /account에서 Google 계정 연결), 모든 페이지에 전체 권한. role "member" = admin이
 // 이메일을 미리 등록해 둔 Google 로그인 계정(passwordHash 없음), PagePermission에 있는 페이지만 접근.
 model User {
   id                 String                   @id @default(cuid())
