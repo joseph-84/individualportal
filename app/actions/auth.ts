@@ -1,11 +1,15 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { verifyPassword, hashPassword, SESSION_COOKIE } from "@/lib/auth";
 import { postLoginPath, startSession } from "@/lib/session";
-import { requireUser } from "@/lib/guard";
+import { requireAdmin, requireUser } from "@/lib/guard";
+import { externalOrigin } from "@/lib/origin";
+import { writeAudit } from "@/lib/audit";
+import { buildLoginUrl, GOOGLE_LOGIN_CALLBACK_PATH, GOOGLE_LOGIN_COOKIE, loginCookieOptions, newLoginAttempt } from "@/lib/google-login";
 
 export interface LoginState {
   error?: string;
@@ -93,6 +97,28 @@ export async function changeOwnPasswordAction(_prev: ChangePasswordState, formDa
   await startSession(fresh);
 
   return { success: true };
+}
+
+/** Starts attaching a Google account to the admin; app/api/auth/google/callback finishes it. Asks
+ * for the password again, since a linked account is a lasting way into the admin account. */
+export async function linkGoogleAction(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  const user = await requireAdmin();
+  const { passwordHash } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+  if (!passwordHash || !(await verifyPassword(String(formData.get("password") || ""), passwordHash))) return { error: "현재 비밀번호가 올바르지 않습니다." };
+
+  const attempt = { ...newLoginAttempt(""), link: user.id };
+  const url = buildLoginUrl(`${externalOrigin(await headers())}${GOOGLE_LOGIN_CALLBACK_PATH}`, attempt);
+  if (!url) return { error: "Google 로그인이 아직 설정되지 않았습니다." };
+  (await cookies()).set(GOOGLE_LOGIN_COOKIE, JSON.stringify(attempt), loginCookieOptions());
+  redirect(url);
+}
+
+/** The admin keeps their password login, so this can't lock them out. */
+export async function unlinkGoogleAction() {
+  const user = await requireAdmin();
+  await prisma.user.update({ where: { id: user.id }, data: { googleSub: null } });
+  await writeAudit(user, "user.google_disconnect", user.email);
+  revalidatePath("/account");
 }
 
 export async function logoutAllSessionsAction() {

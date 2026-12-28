@@ -10,6 +10,8 @@ const ACTION_LABEL: Record<string, string> = {
   "user.reset_password": "비밀번호 초기화",
   "user.delete": "사용자 등록 삭제",
   "user.google_link": "Google 계정 첫 로그인",
+  "user.google_connect": "관리자 Google 계정 연결",
+  "user.google_disconnect": "관리자 Google 계정 해제",
   "script.register": "스크립트 등록",
   "script.update": "스크립트 일정 변경",
   "script.enable": "스크립트 활성화",

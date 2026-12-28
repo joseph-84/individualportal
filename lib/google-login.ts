@@ -25,6 +25,12 @@ export interface LoginAttempt {
   nonce: string;
   verifier: string;
   next: string;
+  /** Set when this isn't a login: the id of the logged-in admin to attach the account to. */
+  link?: string;
+}
+
+export function loginCookieOptions() {
+  return { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", maxAge: 600, path: GOOGLE_LOGIN_COOKIE_PATH } as const;
 }
 
 export function newLoginAttempt(next: string): LoginAttempt {
