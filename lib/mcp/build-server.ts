@@ -13,6 +13,24 @@ import { nextCompletedAt, cascadeParentCompletion } from "@/lib/todo-status";
 import { nextFavoriteOrder } from "@/lib/favorites";
 import { normalizeUrl } from "@/lib/private-item";
 import { PrivateFileError, privateOwnerOf, writeUserFile } from "@/lib/private-files";
+import {
+  addDriveRoot,
+  browseDriveFolders,
+  copyDriveItem,
+  createDriveFile,
+  createDriveFolder,
+  describeDriveItem,
+  DriveError,
+  listDrive,
+  listDriveAccounts,
+  listDriveRoots,
+  moveDriveItem,
+  readDriveText,
+  removeDriveRoot,
+  renameDriveItem,
+  trashDriveItem,
+  writeDriveFile,
+} from "@/lib/google-drive";
 import { nextStickySpot, nextStickyNoteZ } from "@/lib/sticky-notes";
 
 function ok(data: unknown): CallToolResult {
@@ -45,6 +63,19 @@ const CONFIRM_NOTE =
   " confirm 없이(또는 false로) 먼저 호출해 계획을 확인하고, 그 내용을 사용자에게 보여준 뒤 동의를 받으면 confirm:true로 다시 호출하세요.";
 
 const PRIVATE_LOCKED = "비공개(Private) 항목은 서버에서 읽거나 수정할 수 없습니다. 포털 웹 화면에서 수정하도록 사용자에게 안내하세요.";
+
+/** Runs a Drive tool, reporting its expected failures as tool errors. */
+async function driveTool(run: () => Promise<unknown>): Promise<CallToolResult> {
+  try {
+    return ok(await run());
+  } catch (e) {
+    if (e instanceof PrivateFileError) return err(PRIVATE_LOCKED);
+    if (e instanceof DriveError) return err(e.message);
+    console.error("[google-drive]", e instanceof Error ? e.message : e);
+    return err("Google Drive 작업을 완료할 수 없습니다.");
+  }
+}
+const DRIVE_PATH = z.string().describe("list_drive_roots 또는 list_drive_files가 돌려준 path 값 그대로 (이름이 아니라 ID로 된 경로)");
 
 /** Private items only have placeholders in their readable columns; replace the ciphertext with
  * a flag so the model knows why. */
@@ -303,6 +334,128 @@ export function buildMcpServer(user: CurrentUser): McpServer {
     await prisma.shareLink.update({ where: { id }, data: { revoked: true } });
     return ok({ revoked: id });
   });
+
+  // ---------- google drive ----------
+  // Accounts are connected and disconnected only in the web UI.
+  server.registerTool(
+    "list_drive_roots",
+    { title: "구글 드라이브 root 목록", description: "연결된 Google 계정과 드라이브 트리의 최상단 폴더(root)를 조회합니다. 계정마다 root로 추가할 수 있는 공유 드라이브도 함께 보여줍니다. 계정 연결은 포털 웹 화면에서만 할 수 있습니다.", inputSchema: {} },
+    () =>
+      driveTool(async () => {
+        const [accounts, roots] = await Promise.all([listDriveAccounts(user.id), listDriveRoots(user.id)]);
+        return {
+          roots: roots.map((r) => ({ path: r.id, name: r.name, accountId: r.accountId })),
+          accounts: await Promise.all(
+            accounts.map(async (a) => {
+              const account = { accountId: a.id, email: a.email };
+              if (a.needsReconnect) return { ...account, error: "연결이 만료되었습니다. 포털에서 다시 연결해야 합니다." };
+              try {
+                return { ...account, availableRoots: await browseDriveFolders(user.id, a.id) };
+              } catch (e) {
+                return { ...account, error: e instanceof DriveError ? e.message : "조회하지 못했습니다." };
+              }
+            })
+          ),
+        };
+      })
+  );
+
+  server.registerTool(
+    "add_drive_root",
+    {
+      title: "구글 드라이브 root 추가",
+      description: "공유 드라이브나 자주 쓰는 폴더를 드라이브 트리의 최상단에 추가합니다. Drive의 내용은 바뀌지 않습니다.",
+      inputSchema: { accountId: z.string(), folder: z.string().describe("폴더 ID, 공유 드라이브 ID, Drive 폴더 링크, 또는 내 드라이브를 뜻하는 root"), name: z.string().optional().describe("표시할 이름 (생략하면 폴더 이름)") },
+    },
+    ({ accountId, folder, name }) =>
+      driveTool(async () => {
+        const root = await addDriveRoot(user.id, accountId, folder, name);
+        return { path: root.id, name: root.name };
+      })
+  );
+
+  server.registerTool(
+    "remove_drive_root",
+    { title: "구글 드라이브 root 제거", description: "root를 목록에서만 뺍니다. 실제 폴더와 파일은 지워지지 않습니다.", inputSchema: { path: DRIVE_PATH } },
+    ({ path }) =>
+      driveTool(async () => {
+        if (!(await removeDriveRoot(user.id, path))) throw new DriveError("root를 찾을 수 없습니다.", 404);
+        return { removed: path };
+      })
+  );
+
+  server.registerTool(
+    "list_drive_files",
+    { title: "구글 드라이브 파일 목록", description: "드라이브 폴더의 내용을 나열합니다. 하위 항목은 결과의 path로 다시 호출하세요.", inputSchema: { path: DRIVE_PATH } },
+    ({ path }) => driveTool(async () => (await listDrive(user.id, path)).map(({ relPath, ...e }) => ({ path: relPath, ...e })))
+  );
+
+  server.registerTool(
+    "read_drive_file",
+    { title: "구글 드라이브 파일 읽기", description: "텍스트 파일 내용을 읽습니다 (최대 200KB). Google 문서·슬라이드는 텍스트로, 시트는 첫 시트를 CSV로 변환해 읽습니다. 바이너리 파일은 지원하지 않습니다.", inputSchema: { path: DRIVE_PATH } },
+    ({ path }) =>
+      driveTool(async () => {
+        const file = await readDriveText(user.id, path, 200_000);
+        if (file.private) throw new DriveError(PRIVATE_LOCKED);
+        return file.text;
+      })
+  );
+
+  server.registerTool(
+    "write_drive_file",
+    {
+      title: "구글 드라이브 파일 쓰기",
+      description: "텍스트 파일을 저장합니다. 기존 파일을 덮어쓰려면 path에 파일을, 새로 만들려면 path에 폴더를 넣고 name에 확장자를 포함한 파일 이름을 넣으세요. 같은 이름이 이미 있으면 만들지 않습니다. Google 문서 형식은 수정할 수 없습니다.",
+      inputSchema: { path: DRIVE_PATH, name: z.string().optional().describe("새 파일을 만들 때만"), content: z.string() },
+    },
+    ({ path, name, content }) =>
+      driveTool(async () => {
+        const data = Buffer.from(content, "utf-8");
+        const written = name ? await createDriveFile(user.id, path, name, data) : path;
+        if (!name) await writeDriveFile(user.id, path, data);
+        await writeAudit(user, "drive.write", written, { via: "mcp" });
+        return { written };
+      })
+  );
+
+  server.registerTool(
+    "move_drive_file",
+    {
+      title: "구글 드라이브 이름변경/이동/복사",
+      description: "파일 또는 폴더의 이름을 바꾸거나(name), 같은 계정의 다른 폴더로 옮깁니다(to). copy:true면 옮기지 않고 복사합니다.",
+      inputSchema: { path: DRIVE_PATH, name: z.string().optional(), to: DRIVE_PATH.optional(), copy: z.boolean().optional() },
+    },
+    ({ path, name, to, copy }) =>
+      driveTool(async () => {
+        if (!name === !to) throw new DriveError("name(이름변경)과 to(이동/복사) 중 하나만 지정하세요.");
+        if (name) await renameDriveItem(user.id, path, name);
+        else if (copy) await copyDriveItem(user.id, path, to!);
+        else await moveDriveItem(user.id, path, to!);
+        await writeAudit(user, name ? "drive.rename" : copy ? "drive.copy" : "drive.move", path, { ...(to ? { to } : {}), via: "mcp" });
+        return { done: path };
+      })
+  );
+
+  server.registerTool(
+    "delete_drive_file",
+    { title: "구글 드라이브 파일/폴더 삭제", description: "파일 또는 폴더를 Drive 휴지통으로 보냅니다 (30일 안에 Drive에서 복원 가능)." + CONFIRM_NOTE, inputSchema: { path: DRIVE_PATH, ...CONFIRM_FIELD } },
+    ({ path, confirm }) =>
+      driveTool(async () => {
+        if (confirm !== true) {
+          const item = await describeDriveItem(user.id, path);
+          return { preview: true, message: `${item.isDir ? "폴더" : "파일"} "${item.name}"을(를) Drive 휴지통으로 보내려 합니다.${item.isDir ? " 안의 내용물도 함께 이동합니다." : ""} 사용자에게 먼저 알리고 확인받은 후 confirm:true로 다시 호출하세요.` };
+        }
+        await trashDriveItem(user.id, path);
+        await writeAudit(user, "drive.delete", path, { via: "mcp" });
+        return { trashed: path };
+      })
+  );
+
+  server.registerTool(
+    "create_drive_folder",
+    { title: "구글 드라이브 폴더 생성", description: "드라이브에 새 폴더를 만듭니다.", inputSchema: { path: DRIVE_PATH.describe("새 폴더를 만들 상위 폴더의 path"), name: z.string() } },
+    ({ path, name }) => driveTool(async () => ({ path: await createDriveFolder(user.id, path, name) }))
+  );
 
   // ---------- automation ----------
   server.registerTool("list_scripts", { title: "자동화 스크립트 목록", description: "등록된 화이트리스트 스크립트를 조회합니다.", inputSchema: {} }, async () => {

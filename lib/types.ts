@@ -4,6 +4,7 @@ export type PageKey =
   | "dashboard"
   | "todos"
   | "files"
+  | "drive"
   | "favorites"
   | "notes"
   | "automation"

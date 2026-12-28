@@ -8,5 +8,5 @@ export default async function FilesPage({ searchParams }: { searchParams: Promis
 
   const [rootEntries, usage] = await Promise.all([listDir(""), diskUsage()]);
 
-  return <FilesBrowser initialDir="" initialEntries={rootEntries} usedBytes={usage.used} canWrite={level === 2} initialSelectedPath={path} />;
+  return <FilesBrowser initialEntries={rootEntries} usedBytes={usage.used} canWrite={level === 2} initialSelectedPath={path} />;
 }

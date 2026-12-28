@@ -32,6 +32,7 @@ model User {
   oauthRefreshTokens OAuthRefreshToken[]
   pagePermissions    PagePermission[]
   vault              Vault?
+  driveAccounts      DriveAccount[]
   createdAt          DateTime                 @default(now())
 }
 
@@ -230,6 +231,38 @@ model Integration {
   accountEmail String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
+}
+
+// 사용자가 구글 드라이브 브라우저에 연결한 Google 계정. 한 사용자가 여러 개 연결할 수 있다.
+model DriveAccount {
+  id             String      @id @default(cuid())
+  ownerId        String
+  owner          User        @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  googleSub      String // Google 계정 고유 ID
+  email          String
+  accessToken    String
+  refreshToken   String
+  expiresAt      DateTime
+  needsReconnect Boolean     @default(false) // Google이 refresh token을 거부함(만료·권한 취소)
+  roots          DriveRoot[]
+  createdAt      DateTime    @default(now())
+
+  @@unique([ownerId, googleSub])
+}
+
+// 트리 최상단에 보이는 폴더: 내 드라이브, 공유 드라이브, 자주 쓰는 폴더.
+model DriveRoot {
+  id        String       @id @default(cuid())
+  ownerId   String // account.ownerId와 같음. 암호화 키 선택에 필요 (lib/data-crypto.ts)
+  accountId String
+  account   DriveAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  folderId  String
+  driveId   String? // 공유 드라이브 안의 폴더일 때 그 드라이브 ID
+  name      String
+  order     Float        @default(0)
+
+  @@unique([accountId, folderId])
+  @@index([ownerId])
 }
 
 model AuditLog {

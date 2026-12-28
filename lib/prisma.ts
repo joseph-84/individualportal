@@ -26,6 +26,8 @@ function createClient() {
       favorite: encrypted("favorite"),
       stickyNote: encrypted("stickyNote"),
       integration: encrypted("integration"),
+      driveAccount: encrypted("driveAccount"),
+      driveRoot: encrypted("driveRoot"),
     },
   });
   return { base, client };

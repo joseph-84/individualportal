@@ -2,6 +2,8 @@ import "server-only";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+export { previewKind } from "./file-types";
+
 export const SYNC_ROOT = path.resolve(process.env.SYNC_FOLDER_PATH || "./data-mount");
 
 export class UnsafePathError extends Error {}
@@ -22,6 +24,12 @@ export interface FileEntry {
   size: number;
   mtime: string;
   ext: string;
+  // Only set by Google Drive (lib/google-drive.ts).
+  /** Secondary label, e.g. the account a root belongs to. */
+  hint?: string;
+  readOnly?: boolean;
+  /** Opens the item on its own site. */
+  link?: string;
 }
 
 export async function listDir(relPath: string): Promise<FileEntry[]> {
@@ -42,19 +50,6 @@ export async function listDir(relPath: string): Promise<FileEntry[]> {
   }
   result.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
   return result;
-}
-
-const TEXT_EXT = new Set(["TXT", "CSV", "LOG", "JSON", "YML", "YAML", "TS", "JS", "PY", "SH"]);
-const IMAGE_EXT = new Set(["PNG", "JPG", "JPEG", "GIF", "WEBP", "SVG"]);
-
-export function previewKind(ext: string): "text" | "image" | "pdf" | "html" | "binary" {
-  // "html" here means "rendered document view", not literally an .html file -- markdown gets
-  // rendered to HTML the same way (see /share/[token]/raw) instead of shown as raw source.
-  if (ext === "HTML" || ext === "MD") return "html";
-  if (TEXT_EXT.has(ext)) return "text";
-  if (IMAGE_EXT.has(ext)) return "image";
-  if (ext === "PDF") return "pdf";
-  return "binary";
 }
 
 export async function readFileBuffer(relPath: string): Promise<Buffer> {

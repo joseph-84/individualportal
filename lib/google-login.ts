@@ -4,7 +4,8 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 
 /** "Google로 로그인" (OpenID Connect authorization code flow). Shares the OAuth client with the
  * Calendar integration (lib/google-calendar.ts) but asks only for identity scopes and never
- * stores Google's tokens. */
+ * stores Google's tokens. The Drive connection (lib/google-drive.ts) reuses the same flow with a
+ * wider scope and keeps the tokens. */
 
 export const GOOGLE_LOGIN_COOKIE = "google_login";
 export const GOOGLE_LOGIN_COOKIE_PATH = "/api/auth/google";
@@ -41,7 +42,7 @@ export function parseLoginAttempt(raw: string | undefined): LoginAttempt | null 
 }
 
 /** Returns null when GOOGLE_CLIENT_ID/SECRET are not configured. */
-export function buildLoginUrl(redirectUri: string, attempt: LoginAttempt): string | null {
+export function buildLoginUrl(redirectUri: string, attempt: LoginAttempt, extra: Record<string, string> = {}): string | null {
   const creds = credentials();
   if (!creds) return null;
   const params = new URLSearchParams({
@@ -54,6 +55,7 @@ export function buildLoginUrl(redirectUri: string, attempt: LoginAttempt): strin
     code_challenge: crypto.createHash("sha256").update(attempt.verifier).digest("base64url"),
     code_challenge_method: "S256",
     prompt: "select_account",
+    ...extra,
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
@@ -65,8 +67,15 @@ export interface GoogleIdentity {
   name: string | null;
 }
 
+export interface GoogleTokens {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+  scope?: string;
+}
+
 /** Exchanges the code and verifies the ID token's signature, issuer, audience, expiry and nonce. */
-export async function fetchGoogleIdentity(code: string, redirectUri: string, attempt: LoginAttempt): Promise<GoogleIdentity> {
+export async function exchangeCode(code: string, redirectUri: string, attempt: LoginAttempt): Promise<{ identity: GoogleIdentity; tokens: GoogleTokens }> {
   const creds = credentials();
   if (!creds) throw new Error("Google login is not configured");
 
@@ -83,7 +92,7 @@ export async function fetchGoogleIdentity(code: string, redirectUri: string, att
     }),
   });
   if (!res.ok) throw new Error(`Google token exchange failed (${res.status})`);
-  const { id_token } = await res.json();
+  const { id_token, ...tokens } = await res.json();
 
   const { payload } = await jwtVerify(id_token, jwks, {
     issuer: ["https://accounts.google.com", "accounts.google.com"],
@@ -95,9 +104,12 @@ export async function fetchGoogleIdentity(code: string, redirectUri: string, att
   if (!payload.sub || typeof payload.email !== "string") throw new Error("ID token is missing sub/email");
 
   return {
-    sub: payload.sub,
-    email: payload.email.toLowerCase(),
-    emailVerified: payload.email_verified === true,
-    name: typeof payload.name === "string" ? payload.name : null,
+    identity: {
+      sub: payload.sub,
+      email: payload.email.toLowerCase(),
+      emailVerified: payload.email_verified === true,
+      name: typeof payload.name === "string" ? payload.name : null,
+    },
+    tokens,
   };
 }

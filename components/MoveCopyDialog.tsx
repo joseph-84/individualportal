@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { parentOf, type FileSource } from "./file-source";
 
 interface FolderEntry {
   name: string;
@@ -92,12 +93,17 @@ function PickerNode({
 }
 
 export function MoveCopyDialog({
+  source,
   relPath,
+  label,
   isDir,
   onClose,
   onDone,
 }: {
+  source: FileSource;
   relPath: string;
+  /** Readable form of `relPath`. */
+  label: string;
   isDir: boolean;
   onClose: () => void;
   onDone: (destDir: string) => void;
@@ -112,9 +118,12 @@ export function MoveCopyDialog({
   const [copyBg, copyFg] = seg(mode === "copy");
 
   const ensure = async (path: string) => {
-    const res = await fetch(`/api/files?dir=${encodeURIComponent(path)}`);
-    const data = await res.json();
-    setDirCache((prev) => ({ ...prev, [path]: res.ok ? data.entries : [] }));
+    try {
+      const entries = await source.list(path);
+      setDirCache((prev) => ({ ...prev, [path]: entries }));
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
 
   useEffect(() => {
@@ -132,29 +141,27 @@ export function MoveCopyDialog({
     if (!dirCache[path]) ensure(path);
   };
 
-  const parentDir = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
-  const baseName = relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath;
+  const parentDir = parentOf(relPath);
 
   const submit = async () => {
     setError(null);
+    if (!dest && !source.topWritable) {
+      setError("대상 폴더를 선택하세요.");
+      return;
+    }
     if (mode === "move" && dest === parentDir) {
       setError("현재 위치와 동일한 폴더입니다.");
       return;
     }
     setPending(true);
-    const to = dest ? `${dest}/${baseName}` : baseName;
-    const res = await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: mode === "move" ? "rename" : "copy", from: relPath, to }),
-    });
-    setPending(false);
-    if (res.ok) {
+    try {
+      await (mode === "move" ? source.move : source.copy)(relPath, dest);
       onDone(dest);
       onClose();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "작업에 실패했습니다.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPending(false);
     }
   };
 
@@ -184,7 +191,7 @@ export function MoveCopyDialog({
             ✕
           </button>
         </div>
-        <div style={{ fontFamily: "var(--font-mono), monospace", fontSize: 11.5, color: "var(--ink3)", marginBottom: 12, wordBreak: "break-all" }}>/{relPath}</div>
+        <div style={{ fontFamily: "var(--font-mono), monospace", fontSize: 11.5, color: "var(--ink3)", marginBottom: 12, wordBreak: "break-all" }}>{label}</div>
 
         <div style={{ display: "flex", padding: 2, gap: 2, border: "1px solid var(--line)", borderRadius: 8, background: "var(--panel2)", marginBottom: 12, flex: "none" }}>
           <button onClick={() => setMode("move")} style={{ flex: 1, padding: "6px 0", border: 0, borderRadius: 6, fontSize: 12.5, fontWeight: 500, cursor: "pointer", background: moveBg, color: moveFg }}>
@@ -197,7 +204,7 @@ export function MoveCopyDialog({
 
         <div style={{ fontSize: 11, color: "var(--ink3)", marginBottom: 6, flex: "none" }}>대상 폴더 선택</div>
         <div style={{ flex: 1, minHeight: 160, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8, padding: 6, marginBottom: 12 }}>
-          <button
+          {source.topWritable && <button
             onClick={() => setDest("")}
             style={{
               display: "flex",
@@ -215,8 +222,8 @@ export function MoveCopyDialog({
               textAlign: "left",
             }}
           >
-            🗂 전체 파일 (루트)
-          </button>
+            🗂 {source.topLabel} (루트)
+          </button>}
           {rootFolders.map((f) => (
             <PickerNode
               key={f.relPath}

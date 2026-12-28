@@ -1,6 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, type ReactNode } from "react";
+import type { FileEntry } from "@/lib/files";
+import { previewKind } from "@/lib/file-types";
+import { FILE_SOURCES, parentOf, SourceError, type FileSourceName } from "./file-source";
 import { formatPrivateDoc, parsePrivateDoc } from "@/lib/private-item";
 import { PrivateToggle } from "./PrivateToggle";
 import { UnlockPrompt } from "./PrivateDocView";
@@ -9,13 +12,28 @@ import { ShareDialog } from "./ShareDialog";
 import { MoveCopyDialog } from "./MoveCopyDialog";
 import { DocEditor } from "./DocEditor";
 
-interface FileEntry {
-  name: string;
-  relPath: string;
-  isDir: boolean;
-  size: number;
-  mtime: string;
-  ext: string;
+/** Bigger text files are shown cut off, so they can't be edited here. */
+const MAX_TEXT_CHARS = 200_000;
+const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+
+/** Decodes a text file so that saving it back changes nothing but the edit: a textarea can hold
+ * neither a BOM nor CRLF, and text that isn't UTF-8 (an EUC-KR .csv) would be destroyed. */
+function decodeText(bytes: ArrayBuffer): { text: string; bom: boolean; crlf: boolean; editable: boolean } {
+  let raw: string;
+  let editable = true;
+  try {
+    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    raw = new TextDecoder("euc-kr").decode(bytes);
+    editable = false;
+  }
+  const bom = raw.startsWith("\uFEFF");
+  if (bom) raw = raw.slice(1);
+  const crlf = raw.includes("\r\n");
+  const text = raw.replace(/\r\n?/g, "\n");
+  // Mixed line endings can't be restored either.
+  if ((crlf ? text.replace(/\n/g, "\r\n") : text) !== raw) editable = false;
+  return { text, bom, crlf, editable };
 }
 
 function ancestorsOf(p: string): string[] {
@@ -97,7 +115,8 @@ function TreeNode({
   const isActiveFile = !entry.isDir && selectedPath === path;
   const [ib, ifg] = !entry.isDir ? EXT_COLOR[entry.ext] || ["var(--panel3)", "var(--ink2)"] : ["", ""];
   const [dragOver, setDragOver] = useState(false);
-  const draggableSelf = canWrite;
+  const isRoot = entry.hint !== undefined; // a Google Drive root: only its contents can change
+  const draggableSelf = canWrite && !isRoot;
   const isDropTarget = canWrite && entry.isDir;
 
   return (
@@ -163,15 +182,16 @@ function TreeNode({
           }}
         >
           {entry.isDir ? (
-            <span style={{ fontSize: 11, opacity: 0.85, flex: "none" }}>📁</span>
+            <span style={{ fontSize: 11, opacity: 0.85, flex: "none" }}>{isRoot ? "🗂" : "📁"}</span>
           ) : (
             <span style={{ width: 18, height: 18, flex: "none", borderRadius: 4, display: "grid", placeItems: "center", fontSize: 7.5, fontWeight: 700, background: ib, color: ifg }}>
               {entry.ext || "-"}
             </span>
           )}
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={entry.hint}>{name}</span>
+          {entry.hint && <span style={{ flex: "none", maxWidth: 80, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10.5, fontWeight: 400, color: "var(--ink3)" }}>{entry.hint.split("@")[0]}</span>}
         </button>
-        {canWrite && (
+        {canWrite && !isRoot && (
           <>
             <button
               onClick={() => onMoveCopy(path, entry.isDir)}
@@ -267,20 +287,25 @@ function CreateDocForm({
 }
 
 export function FilesBrowser({
-  initialDir,
+  sourceName = "local",
   initialEntries,
   usedBytes,
   canWrite,
   initialSelectedPath,
+  treeHeader,
 }: {
-  initialDir: string;
+  sourceName?: FileSourceName;
+  /** The top of the tree. Passing a new array replaces it without closing the open file. */
   initialEntries: FileEntry[];
-  usedBytes: number;
+  usedBytes?: number;
   canWrite: boolean;
   initialSelectedPath?: string;
+  treeHeader?: ReactNode;
 }) {
-  const [dir, setDir] = useState(initialDir);
-  const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({ [initialDir]: initialEntries });
+  const source = FILE_SOURCES[sourceName];
+  const [dir, setDir] = useState("");
+  const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({ "": initialEntries });
+  const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set([""]));
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<FileEntry | null>(null);
@@ -308,7 +333,20 @@ export function FilesBrowser({
   const [docPending, setDocPending] = useState(false);
   const [docSavedAt, setDocSavedAt] = useState<string | null>(null);
 
+  // Plain text shares the save/autosave state above; these restore its original encoding.
+  const textFormat = useRef({ bom: false, crlf: false });
+  const [textEditable, setTextEditable] = useState(false);
+  /** Version of the content being edited, for sources that detect outside changes. */
+  const versionRef = useRef<string | undefined>(undefined);
+  /** Saves run one at a time: each needs the version the previous one returned. */
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const [conflict, setConflict] = useState(false);
+  /** Ignores a slow response that arrives after another file was opened. */
+  const loadId = useRef(0);
+
   const isDoc = selected && (selected.ext === "MD" || selected.ext === "HTML");
+  const canEdit = canWrite && !selected?.readOnly;
+  const editable = canEdit && (preview?.kind === "doc" || (preview?.kind === "text" && textEditable));
 
   const ensureLoaded = useCallback(async (path: string, force = false): Promise<FileEntry[]> => {
     let cached: FileEntry[] | undefined;
@@ -317,72 +355,95 @@ export function FilesBrowser({
       return prev;
     });
     if (!force && cached) return cached;
-    const res = await fetch(`/api/files?dir=${encodeURIComponent(path)}`);
-    const data = await res.json();
-    const list: FileEntry[] = res.ok ? data.entries : [];
-    setDirCache((prev) => ({ ...prev, [path]: list }));
-    return list;
-  }, []);
+    try {
+      const list = await source.list(path);
+      setListError(null);
+      setDirCache((prev) => ({ ...prev, [path]: list }));
+      return list;
+    } catch (e) {
+      setListError((e as Error).message);
+      return [];
+    }
+  }, [source]);
 
   /** Autosave flush: if the currently open doc has unsaved edits, save it before switching
    * away (tree click, folder navigation, closing the preview) -- otherwise those edits would
    * just be discarded by the state resets below, the exact "typed but never saved" bug this
-   * was added to fix. */
-  const flushIfDirty = async () => {
-    if (selected && canWrite && docSource !== lastSavedSource) {
-      await saveDoc();
-    }
+   * was added to fix. Returns false if it couldn't be saved and the user chose to stay. */
+  const flushIfDirty = async (): Promise<boolean> => {
+    if (!selected || !editable || docSource === lastSavedSource) return true;
+    return (await saveDoc()) || confirm("저장하지 못한 변경이 있습니다. 버리고 닫을까요?");
+  };
+
+  const closeSelected = () => {
+    loadId.current++;
+    setSelected(null);
+    setPreview(null);
   };
 
   const loadPreview = async (entry: FileEntry) => {
-    await flushIfDirty();
+    if (!(await flushIfDirty())) return;
+    const id = ++loadId.current;
     setSelected(entry);
     setPreview(null);
+    setTextEditable(false);
+    setConflict(false);
+    versionRef.current = undefined;
+    textFormat.current = { bom: false, crlf: false };
     setDocSource("");
     setLastSavedSource("");
     setDocSavedAt(null);
     setDocPrivate(false);
 
-    if (entry.ext === "MD" || entry.ext === "HTML") {
-      const [renderRes, contentRes] = await Promise.all([
-        fetch(`/api/files/render?path=${encodeURIComponent(entry.relPath)}`),
-        fetch(`/api/files/content?path=${encodeURIComponent(entry.relPath)}`),
-      ]);
-      const text = contentRes.ok ? await contentRes.text() : null;
-      const sealed = text === null ? null : parsePrivateDoc(text);
+    const kind = previewKind(entry.ext);
+    if (kind === "image" || kind === "pdf" || kind === "binary" || (kind === "text" && entry.size > MAX_TEXT_BYTES)) {
+      setPreview({ kind: kind === "text" ? "binary" : kind });
+      return;
+    }
+
+    const res = await fetch(source.contentUrl(entry.relPath));
+    if (id !== loadId.current) return;
+    if (!res.ok) {
+      setPreview({ kind: "error", text: (await res.json().catch(() => ({}))).error || "파일을 읽을 수 없습니다." });
+      return;
+    }
+    versionRef.current = res.headers.get("x-file-version") ?? undefined;
+    const bytes = await res.arrayBuffer();
+    if (id !== loadId.current) return;
+
+    if (kind === "html") {
+      const format = entry.ext === "HTML" ? "html" : "md";
+      const readOnly = !canWrite || !!entry.readOnly;
+      const show = async (source: string) => {
+        const html = readOnly ? (await import("@/lib/render-html")).renderNote(source, format) : "";
+        if (id !== loadId.current) return;
+        setDocSource(source);
+        setLastSavedSource(source);
+        setPreview({ kind: "doc", html });
+      };
+      const text = new TextDecoder().decode(bytes);
+      const sealed = parsePrivateDoc(text);
       if (sealed) {
         setDocPrivate(true);
         if (sealed.ownerId !== vault.userId) return setPreview({ kind: "private-other" });
         try {
-          const source = await vault.decrypt<string>("doc", sealed.blob);
-          const html = canWrite ? "" : (await import("@/lib/render-html")).renderNote(source, entry.ext === "HTML" ? "html" : "md");
-          setDocSource(source);
-          setLastSavedSource(source);
-          setPreview({ kind: "doc", html });
+          await show(await vault.decrypt<string>("doc", sealed.blob));
         } catch {
-          setPreview({ kind: "private-locked" });
+          if (id === loadId.current) setPreview({ kind: "private-locked" });
         }
         return;
       }
-      if (renderRes.ok) {
-        const data = await renderRes.json();
-        setPreview({ kind: "doc", html: data.html });
-      }
-      if (text !== null) {
-        setDocSource(text);
-        setLastSavedSource(text);
-      }
+      await show(text);
       return;
     }
 
-    const res = await fetch(`/api/files/content?path=${encodeURIComponent(entry.relPath)}`);
-    const ct = res.headers.get("content-type") || "";
-    if (ct.startsWith("image/")) setPreview({ kind: "image" });
-    else if (ct.includes("pdf")) setPreview({ kind: "pdf" });
-    else if (ct.startsWith("text/") || ct.includes("json")) {
-      const text = await res.text();
-      setPreview({ kind: "text", text: text.slice(0, 200_000) });
-    } else setPreview({ kind: "binary" });
+    const { text, bom, crlf, editable: roundTrips } = decodeText(bytes);
+    const whole = text.length <= MAX_TEXT_CHARS;
+    textFormat.current = { bom, crlf };
+    setTextEditable(roundTrips && whole);
+    setDocSource(text);
+    setLastSavedSource(text);
+    setPreview({ kind: "text", text: text.slice(0, MAX_TEXT_CHARS) });
   };
 
   const selectByPath = useCallback(
@@ -401,17 +462,26 @@ export function FilesBrowser({
   );
 
   useEffect(() => {
-    ensureLoaded("", true).then(() => {
-      if (initialSelectedPath) selectByPath(initialSelectedPath);
-    });
+    setDirCache((prev) => ({ ...prev, "": initialEntries }));
+  }, [initialEntries]);
+
+  useEffect(() => {
+    if (initialSelectedPath) selectByPath(initialSelectedPath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Re-reads every open folder, to pick up changes made outside the portal. */
+  const refresh = () => Promise.all([...new Set([dir, ...expanded])].filter((p) => p in dirCache).map((p) => ensureLoaded(p, true)));
+
+  /** Names instead of raw segments (Google Drive paths are made of ids). */
+  const label = (path: string) => [...ancestorsOf(path), path].filter(Boolean).map((p) => dirCache[parentOf(p)]?.find((e) => e.relPath === p)?.name ?? p.slice(p.lastIndexOf("/") + 1)).join("/");
+  const canPutHere = canWrite && (dir !== "" || source.topWritable) && !dirCache[parentOf(dir)]?.find((e) => e.relPath === dir)?.readOnly;
+  const report = (e: unknown) => alert(e instanceof SourceError ? e.message : "작업을 완료할 수 없습니다.");
+
   const loadDir = async (nextDir: string) => {
-    await flushIfDirty();
+    if (!(await flushIfDirty())) return;
     setLoading(true);
-    setSelected(null);
-    setPreview(null);
+    closeSelected();
     await ensureLoaded(nextDir);
     setExpanded((prev) => new Set([...prev, ...ancestorsOf(nextDir), nextDir]));
     setDir(nextDir);
@@ -431,41 +501,40 @@ export function FilesBrowser({
   const rootEntries = (dirCache[""] || []).filter((e) => matchesFilter(e, filter) || e.isDir);
 
   const upload = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0 || !canPutHere) return;
+    const failed: string[] = [];
+    setLoading(true);
     for (const file of Array.from(fileList)) {
-      const fd = new FormData();
-      fd.set("dir", dir);
-      fd.set("file", file);
-      await fetch("/api/files/upload", { method: "POST", body: fd });
+      try {
+        await source.upload(dir, file);
+      } catch (e) {
+        failed.push(`${file.name}: ${(e as Error).message}`);
+      }
     }
+    setLoading(false);
     ensureLoaded(dir, true);
+    if (failed.length) alert(`업로드하지 못한 파일이 있습니다.\n${failed.join("\n")}`);
   };
 
   const mkdir = async () => {
     const name = prompt("새 폴더 이름");
     if (!name) return;
-    await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "mkdir", dir: dir ? `${dir}/${name}` : name }),
-    });
+    await source.mkdir(dir, name).catch(report);
     ensureLoaded(dir, true);
   };
 
   const createDiskDoc = async (name: string, format: "md" | "html", isPrivate: boolean): Promise<string | void> => {
     const trimmed = name.trim();
     if (!trimmed) return "파일 이름을 입력하세요.";
-    const path = dir ? `${dir}/${trimmed}.${format}` : `${trimmed}.${format}`;
+    const fileName = `${trimmed}.${format}`;
+    if ((await ensureLoaded(dir, true)).some((e) => e.name === fileName)) return "같은 이름의 파일이 이미 있습니다.";
     const template = format === "html" ? `<h1>${trimmed}</h1>\n<p></p>\n` : `# ${trimmed}\n\n`;
     const content = isPrivate ? formatPrivateDoc(vault.userId, await vault.encrypt("doc", template)) : template;
-    const res = await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "write", path, content }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      return data.error || "만들 수 없습니다.";
+    let path: string;
+    try {
+      path = await source.create(dir, fileName, content);
+    } catch (e) {
+      return (e as Error).message;
     }
     setCreatingDoc(false);
     await ensureLoaded(dir, true);
@@ -473,17 +542,14 @@ export function FilesBrowser({
   };
 
   const deletePath = async (relPath: string, isDir: boolean) => {
-    if (!confirm(`"${relPath}"${isDir ? " 폴더" : ""}를 삭제할까요? 되돌릴 수 없습니다.`)) return;
-    await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete", path: relPath }),
-    });
-    if (selected?.relPath === relPath) {
-      setSelected(null);
-      setPreview(null);
+    if (!confirm(`"${label(relPath)}"${isDir ? " 폴더" : ""}를 삭제할까요? ${source.deleteNote}`)) return;
+    try {
+      await source.remove(relPath);
+    } catch (e) {
+      return report(e);
     }
-    const parent = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
+    if (selected?.relPath === relPath) closeSelected();
+    const parent = parentOf(relPath);
     ensureLoaded(parent, true);
     if (isDir && dir === relPath) loadDir(parent);
   };
@@ -491,114 +557,106 @@ export function FilesBrowser({
   const renameSelected = async () => {
     if (!selected) return;
     const newName = prompt("새 이름", selected.name);
-    if (!newName || newName === selected.name) return;
-    const to = dir ? `${dir}/${newName}` : newName;
-    const res = await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rename", from: selected.relPath, to }),
-    });
-    if (res.ok) {
-      setSelected(null);
-      setPreview(null);
-      ensureLoaded(dir, true);
-    } else {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || "이름을 변경할 수 없습니다.");
+    if (!newName || newName === selected.name || !(await flushIfDirty())) return;
+    try {
+      await source.rename(selected.relPath, newName);
+    } catch (e) {
+      return report(e);
     }
+    closeSelected();
+    ensureLoaded(parentOf(selected.relPath), true);
   };
 
   /** 트리에서 드래그&드롭으로 폴더에 끌어다 놓았을 때의 이동 -- 목적지가 이미 정확히 정해져
    * 있으므로(폴더/복사 선택 다이얼로그 없이) 바로 rename 액션을 호출한다. */
   const moveEntryTo = async (sourcePath: string, sourceIsDir: boolean, targetDir: string) => {
-    const name = sourcePath.slice(sourcePath.lastIndexOf("/") + 1);
-    const currentParent = sourcePath.includes("/") ? sourcePath.slice(0, sourcePath.lastIndexOf("/")) : "";
+    const currentParent = parentOf(sourcePath);
     if (sourceIsDir && (targetDir === sourcePath || targetDir.startsWith(sourcePath + "/"))) {
       alert("폴더를 자기 자신의 하위 폴더로 이동할 수 없습니다.");
       return;
     }
 
-    const to = targetDir ? `${targetDir}/${name}` : name;
-    if (to === sourcePath) return;
+    if (targetDir === currentParent) return;
+    if (selected?.relPath === sourcePath && !(await flushIfDirty())) return;
 
-    const res = await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rename", from: sourcePath, to }),
-    });
-    if (res.ok) {
-      ensureLoaded(currentParent, true);
-      ensureLoaded(targetDir, true);
-      if (selected?.relPath === sourcePath) {
-        setSelected(null);
-        setPreview(null);
-      }
-      if (sourceIsDir && (dir === sourcePath || dir.startsWith(sourcePath + "/"))) loadDir(targetDir);
-    } else {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || "이동할 수 없습니다.");
+    try {
+      await source.move(sourcePath, targetDir);
+    } catch (e) {
+      return report(e);
     }
+    ensureLoaded(currentParent, true);
+    ensureLoaded(targetDir, true);
+    if (selected?.relPath === sourcePath) closeSelected();
+    if (sourceIsDir && (dir === sourcePath || dir.startsWith(sourcePath + "/"))) loadDir(targetDir);
   };
 
   const afterMoveCopy = (destDir: string) => {
     if (!movingCopying) return;
     const { relPath, isDir } = movingCopying;
-    const parent = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
+    const parent = parentOf(relPath);
     ensureLoaded(parent, true);
     if (destDir !== parent) ensureLoaded(destDir, true);
-    if (selected?.relPath === relPath) {
-      setSelected(null);
-      setPreview(null);
-    }
+    if (selected?.relPath === relPath) closeSelected();
     if (isDir && (dir === relPath || dir.startsWith(relPath + "/"))) {
       loadDir(parent);
     }
   };
 
-  /** `makePrivate` changes the document's Private state along with this save. */
-  const saveDoc = async (makePrivate?: boolean) => {
-    if (!selected) return;
+  /** Saves the open file and reports whether it is now stored. `makePrivate` changes the
+   * document's Private state along with this save. */
+  const saveDoc = (makePrivate?: boolean): Promise<boolean> => {
+    const run = saveQueue.current.then(() => saveNow(makePrivate));
+    saveQueue.current = run.catch(() => {});
+    return run;
+  };
+
+  const saveNow = async (makePrivate?: boolean): Promise<boolean> => {
+    if (!selected) return false;
     const contentToSave = docSource;
     const path = selected.relPath;
     const isPrivate = makePrivate ?? docPrivateRef.current;
-    let content = contentToSave;
+    const { bom, crlf } = textFormat.current;
+    let content = (bom ? "\uFEFF" : "") + (crlf ? contentToSave.replace(/\n/g, "\r\n") : contentToSave);
     if (isPrivate) {
       try {
         content = formatPrivateDoc(vault.userId, await vault.encrypt("doc", contentToSave));
       } catch {
         alert("비공개 문서가 잠겨 있어 저장하지 못했습니다. 문서를 다시 열어 잠금을 해제하세요.");
-        return;
+        return false;
       }
     }
     if (makePrivate) docPrivateRef.current = true;
     setDocPending(true);
-    const res = await fetch("/api/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "write", path, content, unprivate: makePrivate === false }),
-    });
-    setDocPending(false);
-    if (res.ok) {
+    const write = (version?: string) => source.write(path, content, { unprivate: makePrivate === false, version });
+    try {
+      try {
+        versionRef.current = await write(versionRef.current);
+      } catch (e) {
+        if (!(e instanceof SourceError && e.conflict)) throw e;
+        setConflict(true); // pauses autosave, so this is asked once and not on every pause in typing
+        if (!confirm(`${e.message} 지금 내용으로 덮어쓸까요?\n취소하면 저장하지 않습니다. 최신 내용을 보려면 파일을 닫고 다시 여세요.`)) throw null;
+        versionRef.current = await write();
+      }
+      setConflict(false);
       setDocSavedAt(new Date().toLocaleTimeString("ko-KR"));
       setLastSavedSource(contentToSave);
       if (makePrivate !== undefined) setDocPrivate(makePrivate);
-      if (isPrivate) return;
-      const renderRes = await fetch(`/api/files/render?path=${encodeURIComponent(path)}`);
-      if (renderRes.ok) {
-        const data = await renderRes.json();
-        setPreview((p) => (p ? { ...p, html: data.html } : p));
-      }
-    } else {
+      return true;
+    } catch (e) {
       docPrivateRef.current = docPrivate;
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || "저장할 수 없습니다.");
+      if (e) report(e);
+      return false;
+    } finally {
+      setDocPending(false);
     }
   };
 
   const togglePrivate = (next: boolean) => {
     const question = next
-      ? "Private 문서로 바꿀까요? 다른 사용자는 볼 수 없게 되고, 이 문서의 공유 링크는 모두 취소됩니다."
-      : "일반 문서로 바꿀까요? 파일 권한이 있는 사용자와 서버 관리자가 볼 수 있게 됩니다.";
+      ? source.canShare
+        ? "Private 문서로 바꿀까요? 다른 사용자는 볼 수 없게 되고, 이 문서의 공유 링크는 모두 취소됩니다."
+        : "Private 문서로 바꿀까요? Google Drive에서도 내용을 볼 수 없고 이 포털에서만 열 수 있습니다. Drive의 이전 버전 기록에는 지금 내용이 한동안 남을 수 있습니다."
+      : "일반 문서로 바꿀까요? 이 파일에 접근할 수 있는 사용자와 서버 관리자가 볼 수 있게 됩니다.";
     if (confirm(question)) void saveDoc(next);
   };
 
@@ -613,19 +671,20 @@ export function FilesBrowser({
   };
 
   const docReady = preview?.kind === "doc";
-  const docDirty = isDoc && docSource !== lastSavedSource;
+  const docDirty = editable && docSource !== lastSavedSource;
 
   // Autosave: 1.2s after the user stops typing, save automatically so a save never depends on
   // remembering to click the button (see flushIfDirty above for the switch-away/close case,
   // and the beforeunload handler below for leaving the page).
   useEffect(() => {
-    if (!isDoc || !canWrite || docSource === lastSavedSource) return;
+    if (!docDirty || conflict) return;
     const t = setTimeout(() => {
       saveDoc();
     }, 1200);
+    // Also cancelled when the file is closed: a late save would bring back a deleted file.
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docSource]);
+  }, [docSource, docDirty, conflict, selected]);
 
   useEffect(() => {
     if (!docDirty) return;
@@ -637,7 +696,7 @@ export function FilesBrowser({
     return () => window.removeEventListener("beforeunload", handler);
   }, [docDirty]);
 
-  const contentUrl = selected ? `/api/files/content?path=${encodeURIComponent(selected.relPath)}` : "";
+  const contentUrl = selected ? source.contentUrl(selected.relPath) : "";
 
   return (
     <div
@@ -651,6 +710,7 @@ export function FilesBrowser({
       }}
     >
       <aside className="fb-tree" style={{ background: "var(--panel)", border: "1px solid var(--line)", borderRadius: 10, padding: 10, position: "sticky", top: 70, maxHeight: "calc(100vh - 90px)", overflowY: "auto" }}>
+        {treeHeader}
         <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
           <div
             style={{
@@ -676,21 +736,25 @@ export function FilesBrowser({
               style={{ border: 0, background: "transparent", outline: "none", color: "var(--ink)", fontSize: 12, width: "100%" }}
             />
           </div>
+          <button onClick={refresh} title="새로고침" style={{ flex: "none", width: 28, height: 28, border: "1px solid var(--line)", borderRadius: 7, background: "var(--panel2)", color: "var(--ink3)", cursor: "pointer", fontSize: 13 }}>
+            ↻
+          </button>
         </div>
+        {listError && <div role="alert" style={{ marginBottom: 8, padding: "7px 9px", borderRadius: 7, background: "var(--err-soft)", color: "var(--err)", fontSize: 11.5 }}>{listError}</div>}
         <div
           onDragOver={(e) => {
-            if (!canWrite) return;
+            if (!canWrite || !source.topWritable) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = "move";
           }}
           onDragEnter={(e) => {
-            if (!canWrite) return;
+            if (!canWrite || !source.topWritable) return;
             e.preventDefault();
             setRootDragOver(true);
           }}
           onDragLeave={() => setRootDragOver(false)}
           onDrop={(e) => {
-            if (!canWrite) return;
+            if (!canWrite || !source.topWritable) return;
             e.preventDefault();
             setRootDragOver(false);
             const raw = e.dataTransfer.getData("application/x-fb-entry");
@@ -711,7 +775,7 @@ export function FilesBrowser({
             style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", padding: "5px 8px", border: 0, borderRadius: 6, background: "transparent", color: dir === "" ? "var(--accent)" : "var(--ink2)", fontWeight: dir === "" ? 600 : 450, fontSize: 12.5, cursor: "pointer", textAlign: "left" }}
           >
             <span style={{ fontSize: 11 }}>🗂</span>
-            <span>전체 파일</span>
+            <span>{source.topLabel}</span>
           </button>
         </div>
         {rootEntries.map((f) => (
@@ -735,17 +799,17 @@ export function FilesBrowser({
             onDropMove={moveEntryTo}
           />
         ))}
-        <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line2)", fontSize: 11.5, color: "var(--ink3)" }}>
+        {usedBytes !== undefined && <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line2)", fontSize: 11.5, color: "var(--ink3)" }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
             <span>전체 사용량</span>
             <span style={{ fontFamily: "var(--font-mono), monospace" }}>{fmtSize(usedBytes)}</span>
           </div>
-        </div>
+        </div>}
       </aside>
 
       <section
         onDragOver={(e) => {
-          if (!canWrite) return;
+          if (!canPutHere) return;
           e.preventDefault();
           setDragOverUpload(true);
         }}
@@ -792,12 +856,12 @@ export function FilesBrowser({
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)" }}>
               <div style={{ fontFamily: "var(--font-mono), monospace", fontSize: 11.5, color: "var(--ink3)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {dir ? `/${dir}` : "/ (전체 파일)"}
+                {dir ? `/${label(dir)}` : `/ (${source.topLabel})`}
               </div>
             </div>
-            {canWrite && (
+            {canPutHere && (
               <div style={{ display: "flex", gap: 6, padding: "8px 14px", borderBottom: "1px solid var(--line)" }}>
-                <input ref={fileInput} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
+                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { void upload(e.target.files); }} />
                 <button
                   onClick={() => fileInput.current?.click()}
                   style={{ height: 26, padding: "0 10px", border: 0, borderRadius: 6, background: "var(--accent)", color: "var(--on-accent)", fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}
@@ -815,7 +879,7 @@ export function FilesBrowser({
                 </button>
               </div>
             )}
-            {creatingDoc && canWrite && (
+            {creatingDoc && canPutHere && (
               <div style={{ padding: "10px 14px 0" }}>
                 <CreateDocForm onCreateDisk={createDiskDoc} onDone={() => setCreatingDoc(false)} />
               </div>
@@ -831,11 +895,11 @@ export function FilesBrowser({
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
               <div title={selected.name} style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selected.name}</div>
-              {isDoc && canWrite && docReady && (
+              {editable && (
                 <>
-                  <PrivateToggle checked={docPrivate} onChange={togglePrivate} disabled={docPending} hint={false} />
+                  {isDoc && <PrivateToggle checked={docPrivate} onChange={togglePrivate} disabled={docPending} hint={false} />}
                   <span style={{ fontSize: 11.5, color: docPending ? "var(--ink3)" : docDirty ? "var(--warn)" : "var(--ink3)" }}>
-                    {docPending ? "저장 중..." : docDirty ? "저장 안 됨" : docSavedAt ? `${docSavedAt} 저장됨` : `최종 수정 ${new Date(selected.mtime).toLocaleString("ko-KR")}`}
+                    {docPending ? "저장 중..." : conflict ? "저장 안 됨 (다른 곳에서 수정됨)" : docDirty ? "저장 안 됨" : docSavedAt ? `${docSavedAt} 저장됨` : `최종 수정 ${new Date(selected.mtime).toLocaleString("ko-KR")}`}
                   </span>
                   <button
                     onClick={() => saveDoc()}
@@ -848,15 +912,20 @@ export function FilesBrowser({
               )}
               <button
                 onClick={() => {
-                  const url = isDoc ? `/files/view?path=${encodeURIComponent(selected.relPath)}` : contentUrl;
+                  const url = isDoc ? source.viewUrl(selected.relPath) : contentUrl;
                   window.open(url, "_blank", "noopener,noreferrer");
                 }}
                 style={{ height: 27, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel2)", color: "var(--ink2)", fontSize: 11.5, cursor: "pointer" }}
               >
                 ⤢ 새 창에서 보기
               </button>
+              {selected.link && (
+                <a href={selected.link} target="_blank" rel="noopener noreferrer" style={{ height: 27, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel2)", color: "var(--ink2)", fontSize: 11.5, display: "flex", alignItems: "center", textDecoration: "none" }}>
+                  Google에서 열기
+                </a>
+              )}
               <a
-                href={docPrivate ? "#" : `${contentUrl}&download=1`}
+                href={docPrivate ? "#" : source.contentUrl(selected.relPath, true)}
                 onClick={(e) => {
                   if (!docPrivate) return;
                   e.preventDefault();
@@ -866,7 +935,7 @@ export function FilesBrowser({
               >
                 ↓ 다운로드
               </a>
-              {canWrite && !docPrivate && (
+              {canWrite && source.canShare && !docPrivate && (
                 <button
                   onClick={() => setSharing(true)}
                   style={{ height: 27, padding: "0 10px", border: "1px solid var(--line)", borderRadius: 6, background: "var(--panel2)", color: "var(--ink2)", fontSize: 11.5, cursor: "pointer" }}
@@ -896,7 +965,7 @@ export function FilesBrowser({
                   </button>
                 </>
               )}
-              <button onClick={async () => { await flushIfDirty(); setSelected(null); setPreview(null); }} style={{ height: 27, width: 27, border: 0, background: "transparent", color: "var(--ink3)", fontSize: 15, cursor: "pointer" }}>
+              <button onClick={async () => { if (await flushIfDirty()) closeSelected(); }} style={{ height: 27, width: 27, border: 0, background: "transparent", color: "var(--ink3)", fontSize: 15, cursor: "pointer" }}>
                 ✕
               </button>
             </div>
@@ -905,7 +974,8 @@ export function FilesBrowser({
             {preview?.kind === "private-locked" && <UnlockPrompt onUnlock={async () => (await vault.requestUnlock()) && loadPreview(selected)} />}
             {preview?.kind === "doc" && (
               <DocEditor
-                canWrite={canWrite}
+                key={selected.relPath}
+                canWrite={canEdit}
                 title={selected.name.replace(/\.(md|html)$/i, "")}
                 format={selected.ext.toLowerCase()}
                 html={preview.html || ""}
@@ -913,7 +983,22 @@ export function FilesBrowser({
                 onSourceChange={setDocSource}
               />
             )}
-            {preview?.kind === "text" && (
+            {preview?.kind === "error" && <div role="alert" style={{ padding: 30, fontSize: 12.5, color: "var(--err)", textAlign: "center" }}>{preview.text}</div>}
+            {preview?.kind === "text" && editable && (
+              <textarea
+                value={docSource}
+                onChange={(e) => setDocSource(e.target.value)}
+                spellCheck={false}
+                aria-label={selected.name}
+                style={{ display: "block", width: "100%", height: "calc(100vh - 220px)", minHeight: 320, padding: "18px 22px", border: 0, outline: "none", resize: "none", background: "var(--panel)", color: "var(--ink2)", fontFamily: "var(--font-mono), monospace", fontSize: 13, lineHeight: 1.8 }}
+              />
+            )}
+            {preview?.kind === "text" && canEdit && !textEditable && (
+              <div style={{ padding: "8px 22px", fontSize: 11.5, color: "var(--ink3)", borderBottom: "1px solid var(--line2)" }}>
+                {docSource.length > MAX_TEXT_CHARS ? "파일이 커서 앞부분만 표시하며, 여기서 수정할 수 없습니다." : "UTF-8이 아니거나 줄바꿈 형식이 섞여 있어, 원본이 손상되지 않도록 읽기 전용으로 엽니다."}
+              </div>
+            )}
+            {preview?.kind === "text" && !editable && (
               <pre
                 style={{
                   padding: "18px 22px",
@@ -938,7 +1023,7 @@ export function FilesBrowser({
             )}
             {preview?.kind === "pdf" && <iframe src={contentUrl} style={{ width: "100%", height: "calc(100vh - 220px)", minHeight: 320, border: 0 }} />}
             {preview?.kind === "binary" && (
-              <div style={{ padding: 30, fontSize: 12.5, color: "var(--ink3)", textAlign: "center" }}>미리보기를 지원하지 않는 파일 형식입니다. 새 창에서 보기 또는 다운로드를 이용하세요.</div>
+              <div style={{ padding: 30, fontSize: 12.5, color: "var(--ink3)", textAlign: "center" }}>미리보기를 지원하지 않는 파일입니다. {selected.link ? "Google에서 열거나 다운로드하세요." : "다운로드해서 여세요."}</div>
             )}
             {preview && (
               <div style={{ borderTop: "1px solid var(--line2)", padding: "12px 14px" }}>
@@ -946,9 +1031,9 @@ export function FilesBrowser({
                   METADATA
                 </div>
                 {[
-                  { k: "경로", v: `/${selected.relPath}` },
+                  { k: "경로", v: `/${label(selected.relPath)}` },
                   { k: "크기", v: fmtSize(selected.size) },
-                  { k: "수정", v: new Date(selected.mtime).toLocaleString("ko-KR") },
+                  { k: "수정", v: selected.mtime ? new Date(selected.mtime).toLocaleString("ko-KR") : "-" },
                 ].map((m) => (
                   <div key={m.k} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "3px 0", fontSize: 12 }}>
                     <span style={{ color: "var(--ink3)" }}>{m.k}</span>
@@ -962,7 +1047,7 @@ export function FilesBrowser({
       </section>
       {sharing && selected && <ShareDialog relPath={selected.relPath} onClose={() => setSharing(false)} />}
       {movingCopying && (
-        <MoveCopyDialog relPath={movingCopying.relPath} isDir={movingCopying.isDir} onClose={() => setMovingCopying(null)} onDone={afterMoveCopy} />
+        <MoveCopyDialog source={source} label={`/${label(movingCopying.relPath)}`} relPath={movingCopying.relPath} isDir={movingCopying.isDir} onClose={() => setMovingCopying(null)} onDone={afterMoveCopy} />
       )}
     </div>
   );

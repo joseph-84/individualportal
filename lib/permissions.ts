@@ -17,6 +17,7 @@ export const GRANTABLE_PAGES: { key: PageKey; maxLevel: 1 | 2 }[] = [
   { key: "dashboard", maxLevel: 1 },
   { key: "todos", maxLevel: 2 },
   { key: "files", maxLevel: 2 },
+  { key: "drive", maxLevel: 2 },
   { key: "favorites", maxLevel: 2 },
   { key: "notes", maxLevel: 2 },
   { key: "auditlog", maxLevel: 1 },

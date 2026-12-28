@@ -4,7 +4,7 @@ import { externalOrigin } from "@/lib/origin";
 import { writeAudit } from "@/lib/audit";
 import { postLoginPath, startSession, toCurrentUser } from "@/lib/session";
 import {
-  fetchGoogleIdentity,
+  exchangeCode,
   parseLoginAttempt,
   GOOGLE_LOGIN_CALLBACK_PATH,
   GOOGLE_LOGIN_COOKIE,
@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
 
   let identity: GoogleIdentity;
   try {
-    identity = await fetchGoogleIdentity(code, `${origin}${GOOGLE_LOGIN_CALLBACK_PATH}`, attempt);
+    ({ identity } = await exchangeCode(code, `${origin}${GOOGLE_LOGIN_CALLBACK_PATH}`, attempt));
   } catch (e) {
     console.error("[google-login]", e instanceof Error ? e.message : e);
     return finish("/?error=google_failed");
